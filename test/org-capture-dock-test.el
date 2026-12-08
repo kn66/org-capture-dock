@@ -1,0 +1,169 @@
+;;; org-capture-dock-test.el --- Capture integration tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'cl-lib)
+(require 'org-capture-dock)
+
+(defmacro org-capture-dock-test--with-inbox (&rest body)
+  "Run BODY in a dock buffer with a temporary Org file named INBOX."
+  (declare (indent 0) (debug t))
+  `(let* ((inbox (make-temp-file "org-capture-dock-" nil ".org"))
+          (org-capture-dock-template-key "t")
+          (org-capture-templates
+           (list (list "t" "Inbox" 'entry (list 'file inbox) "* TODO %i")))
+          (org-bookmark-names-plist nil)
+          (make-backup-files nil))
+     (unwind-protect
+         (save-window-excursion
+           (with-temp-buffer
+             (switch-to-buffer (current-buffer))
+             (org-capture-dock-mode)
+             ,@body))
+       (when-let* ((buffer (get-file-buffer inbox)))
+         (with-current-buffer buffer (set-buffer-modified-p nil))
+         (kill-buffer buffer))
+       (delete-file inbox))))
+
+(defun org-capture-dock-test--contents (file)
+  (with-temp-buffer
+    (insert-file-contents file)
+    (buffer-string)))
+
+(ert-deftest org-capture-dock-shift-return-saves-consecutive-tasks ()
+  (org-capture-dock-test--with-inbox
+    (let ((shift-return (key-binding (kbd "S-<return>"))))
+      (dolist (task '("見積もりを確認" "記号 %? %^{例} %(+ 1 2) を記録"))
+        (insert task)
+        (call-interactively shift-return)
+        (should (equal (buffer-string) ""))))
+    (should (equal (org-capture-dock-test--contents inbox)
+                   "* TODO 見積もりを確認\n* TODO 記号 %? %^{例} %(+ 1 2) を記録\n"))))
+
+(ert-deftest org-capture-dock-return-saves-scheduled-entry ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-read-date-popup-calendar nil)
+          (org-overriding-default-time (encode-time 0 0 0 1 1 2000))
+          (today (format-time-string "%Y-%m-%d")))
+      (setf (nth 4 (car org-capture-templates)) "* TODO %i\nBody %?"
+            (nthcdr 5 (car org-capture-templates)) '(:unnarrowed t))
+      (insert "見積もりを確認")
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (prompt &rest _)
+                   (should (string-match-p (regexp-quote today) prompt))
+                   "2030-03-05 14:30")))
+        (call-interactively (key-binding (kbd "RET"))))
+      (should (equal (buffer-string) ""))
+      (with-temp-buffer
+        (insert-file-contents inbox)
+        (org-mode)
+        (goto-char (point-min))
+        (should (looking-at-p "^\\* TODO 見積もりを確認$"))
+        (should (equal (org-entry-get nil "SCHEDULED")
+                       "<2030-03-05 Tue 14:30>"))))))
+
+(ert-deftest org-capture-dock-date-cancellation-keeps-draft ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-read-date-popup-calendar nil)
+          (dock (current-buffer)))
+      (insert "Call back")
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (signal 'quit nil))))
+        (should (eq (condition-case nil
+                        (call-interactively (key-binding (kbd "RET")))
+                      (quit 'cancelled))
+                    'cancelled)))
+      (should (eq (window-buffer (selected-window)) dock))
+      (should (equal (buffer-string) "Call back"))
+      (should (equal (org-capture-dock-test--contents inbox) "")))))
+
+(ert-deftest org-capture-dock-retry-after-target-failure ()
+  (org-capture-dock-test--with-inbox
+    (insert "資料を送る")
+    (let ((org-capture-templates
+           (list (list "t" "Missing section" 'entry
+                       (list 'file+regexp inbox "^Missing$") "* TODO %i"))))
+      (should-error (org-capture-dock-submit) :type 'user-error))
+    (should (equal (buffer-string) "資料を送る"))
+    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (org-capture-dock-submit)
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO 資料を送る\n"))
+    (should (equal (buffer-string) ""))))
+
+(ert-deftest org-capture-dock-retry-after-finalize-failure ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-capture-before-finalize-hook
+           (list (lambda () (error "Finalization failed")))))
+      (should-error (org-capture-dock-submit) :type 'user-error))
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (org-capture-dock-submit)
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-retry-after-save-failure ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox))
+          (failed-write (lambda () (error "Write refused")))
+          (org-read-date-popup-calendar nil)
+          (submit (key-binding (kbd "RET"))))
+      (with-current-buffer target
+        (add-hook 'write-contents-functions failed-write nil t))
+      (insert "Reschedule meeting")
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "2030-03-05")))
+        (should-error (call-interactively submit) :type 'user-error)
+        (should (equal (buffer-string) "Reschedule meeting"))
+        (should (equal (org-capture-dock-test--contents inbox) ""))
+        (with-current-buffer target
+          (remove-hook 'write-contents-functions failed-write t))
+        (call-interactively submit))
+      (should (equal (org-capture-dock-test--contents inbox)
+                     "* TODO Reschedule meeting\nSCHEDULED: <2030-03-05 Tue>\n")))))
+
+(ert-deftest org-capture-dock-rejects-invalid-drafts ()
+  (org-capture-dock-test--with-inbox
+    (dolist (draft '("" "   " "one\ntwo"))
+      (erase-buffer)
+      (insert draft)
+      (should-error (org-capture-dock-submit) :type 'user-error)
+      (should (equal (buffer-string) draft)))
+    (should (equal (org-capture-dock-test--contents inbox) ""))))
+
+(ert-deftest org-capture-dock-keeps-draft-for-unsuitable-templates ()
+  (org-capture-dock-test--with-inbox
+    (insert "Check logs")
+    (dolist (spec '(("* TODO Fixed heading") ("* TODO %i" :no-save t)))
+      (let ((org-capture-templates
+             (list (append (list "t" "Invalid" 'entry (list 'file inbox)) spec))))
+        (should-error (org-capture-dock-submit) :type 'user-error)
+        (should (equal (buffer-string) "Check logs"))))
+    (should (equal (org-capture-dock-test--contents inbox) ""))))
+
+(ert-deftest org-capture-dock-places-at-monitor-workarea-corners ()
+  (let ((org-capture-dock-margin 8)
+        (workarea '(-1920 24 1920 1056))
+        placement)
+    (cl-letf (((symbol-function 'frame-outer-width) (lambda (_) 400))
+              ((symbol-function 'frame-outer-height) (lambda (_) 32))
+              ((symbol-function 'modify-frame-parameters)
+               (lambda (_ parameters) (setq placement parameters))))
+      (dolist (example '((top-left -1912 32)
+                         (top-right -408 32)
+                         (bottom-left -1912 1040)
+                         (bottom-right -408 1040)))
+        (pcase-let ((`(,org-capture-dock-position ,left ,top) example))
+          (org-capture-dock--place nil workarea)
+          (should (equal placement `((left . (+ ,left)) (top . (+ ,top))))))))))
+
+(ert-deftest org-capture-dock-selects-named-monitor-on-invoking-display ()
+  (let ((org-capture-dock-monitor "external"))
+    (cl-letf (((symbol-function 'display-monitor-attributes-list)
+               (lambda (frame)
+                 (should (eq frame 'origin))
+                 '(((name . "internal") (geometry 0 0 1920 1080))
+                   ((name . "external") (geometry -1920 0 1920 1080)
+                    (workarea -1920 30 1920 1050))))))
+      (should (equal (org-capture-dock--workarea 'origin) '(-1920 30 1920 1050)))
+      (let ((org-capture-dock-monitor "missing"))
+        (should-error (org-capture-dock--workarea 'origin) :type 'user-error)))))
+
+;;; org-capture-dock-test.el ends here

@@ -1,0 +1,307 @@
+;;; org-capture-dock.el --- Keep an Org capture input at the screen edge -*- lexical-binding: t; -*-
+
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "29.1") (org "9.6"))
+;; Keywords: outlines, convenience
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Start with M-x org-capture-dock-start from a graphical Emacs frame.
+;; Set org-capture-dock-template-key to an Org capture template with %i.
+;; See README.md for the Hyprland window rule and Windows desktop setup.
+
+;;; Code:
+
+(require 'org-capture)
+(require 'cal-x)
+(require 'subr-x)
+
+(defvar org-time-was-given)
+(declare-function x-window-property "xfns.c")
+(declare-function x-send-client-message "xfns.c")
+
+(defgroup org-capture-dock nil
+  "An always-visible input for Org capture."
+  :group 'org-capture)
+
+(defcustom org-capture-dock-template-key "t"
+  "Key of an existing Org capture template containing a plain %i."
+  :type 'string)
+
+(defcustom org-capture-dock-width 42
+  "Requested width of the input frame in character columns.
+The window manager may set the final size."
+  :type 'natnum)
+
+(defcustom org-capture-dock-display-style 'auto
+  "Display style to request.  Auto selects the available style."
+  :type '(choice (const auto) (const overlay)))
+
+(defcustom org-capture-dock-position 'bottom-right
+  "Corner of the monitor work area to use when Emacs places the frame.
+Set this in the compositor's window rule when placement is compositor-managed."
+  :type '(choice (const top-left) (const top-right)
+                 (const bottom-left) (const bottom-right)))
+
+(defcustom org-capture-dock-margin 8
+  "Distance in pixels from the work area edges when Emacs places the frame."
+  :type 'natnum)
+
+(defcustom org-capture-dock-monitor nil
+  "Name of the monitor, or nil for the invoking frame's monitor.
+Use the name in `display-monitor-attributes-list'.  When placement is
+compositor-managed, select the monitor in the compositor's window rule."
+  :type '(choice (const :tag "Invoking frame's monitor" nil) string))
+
+(defface org-capture-dock-prompt '((t :inherit shadow))
+  "Face of the input label.")
+
+(defvar org-capture-dock--frame nil)
+(defvar org-capture-dock--buffer nil)
+(defvar-local org-capture-dock--prompt nil)
+(defvar org-capture-dock--submitting nil)
+
+(defun org-capture-dock--status (label face &optional help)
+  (overlay-put org-capture-dock--prompt 'before-string
+               (propertize label 'face face 'help-echo help)))
+
+(defvar-keymap org-capture-dock-mode-map
+  :doc "Keys for the Org capture dock input buffer."
+  "RET" #'org-capture-dock-submit-scheduled
+  "<return>" #'org-capture-dock-submit-scheduled
+  "S-RET" #'org-capture-dock-submit
+  "S-<return>" #'org-capture-dock-submit
+  "C-c C-q" #'org-capture-dock-stop)
+
+(define-derived-mode org-capture-dock-mode text-mode "Capture Dock"
+  "Edit a single task for Org capture."
+  (setq-local mode-line-format nil
+              header-line-format nil
+              truncate-lines t
+              display-line-numbers nil
+              show-trailing-whitespace nil)
+  (setq org-capture-dock--prompt (make-overlay (point-min) (point-min)))
+  (org-capture-dock--status "Task › " 'org-capture-dock-prompt))
+
+(defun org-capture-dock--capture (text date)
+  (let* ((entry (copy-tree
+                 (org-capture-select-template org-capture-dock-template-key)))
+         (token (format "ORG-CAPTURE-DOCK-%s"
+                        (md5 (format "%S/%S" (current-time) (random)))))
+         (org-capture-initial token)
+         (org-store-link-plist nil)
+         (org-capture-link-is-already-stored t)
+         (org-note-abort nil)
+         (display-buffer-overriding-action '(display-buffer-same-window))
+         capture-buffer)
+    (unless (and (consp entry) (nth 2 entry))
+      (user-error "Choose an Org capture template key, not a group"))
+    (when (and date (not (eq (nth 2 entry) 'entry)))
+      (user-error "Scheduling requires an Org entry template. Use Shift+Enter to capture without a date"))
+    (when (plist-get (nthcdr 5 entry) :no-save)
+      (user-error "The dock template must save its target"))
+    (setcdr (nthcdr 4 entry)
+            (plist-put (plist-put (nthcdr 5 entry) :immediate-finish nil)
+                       :jump-to-captured nil))
+    (let ((org-capture-entry entry))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (org-capture)
+              (setq capture-buffer (current-buffer))
+              (unless (and org-capture-mode (buffer-base-buffer))
+                (error "Org did not open a capture buffer"))
+              (unless (save-excursion
+                        (goto-char (point-min))
+                        (search-forward token nil t))
+                (user-error "The dock template must insert %%i"))
+              ;; Org expands prompts and %? after %i. Insert the draft literally.
+              (save-excursion
+                (goto-char (point-min))
+                (while (search-forward token nil t)
+                  (replace-match text t t)))
+              (when date
+                (save-excursion
+                  (goto-char (org-capture-get :position-for-last-stored 'local))
+                  (org-schedule nil date)))
+              (setq-local org-capture-current-plist
+                          (plist-put org-capture-current-plist :immediate-finish t))
+              (unless (org-capture-finalize)
+                (user-error "Org aborted the capture")))
+          (when (buffer-live-p capture-buffer)
+            (with-current-buffer capture-buffer
+              (when (and org-capture-mode (buffer-base-buffer))
+                (let ((org-capture-prepare-finalize-hook nil))
+                  (setq-local org-capture-current-plist
+                              (plist-put (plist-put org-capture-current-plist
+                                                    :prepare-finalize nil)
+                                         :no-save t))
+                  (ignore-errors (org-capture-kill)))))))))))
+
+(defun org-capture-dock-submit-scheduled ()
+  "Choose a scheduled date and save the input through Org capture."
+  (interactive)
+  (org-capture-dock-submit t))
+
+(defun org-capture-dock--read-date ()
+  (let* ((gui (display-graphic-p))
+         (calendar-setup (and gui 'calendar-only))
+         (calendar-frame-parameters
+          (append '((title . "Org Capture Dock Calendar")
+                    (minibuffer . t)
+                    (menu-bar-lines . 0) (tool-bar-lines . 0))
+                  calendar-frame-parameters))
+         (org-read-date-popup-calendar (or gui org-read-date-popup-calendar))
+         (org-overriding-default-time nil)
+         (org-time-was-given nil))
+    (org-read-date nil nil nil "SCHEDULED" (current-time))))
+
+(defun org-capture-dock-submit (&optional schedule)
+  "Save the input through Org capture and clear it on success.
+With SCHEDULE non-nil, prompt for a scheduled date before capturing."
+  (interactive)
+  (unless (derived-mode-p 'org-capture-dock-mode)
+    (user-error "Use this command in the Org capture dock"))
+  (when org-capture-dock--submitting
+    (user-error "Org capture is already running"))
+  (let ((text (buffer-substring-no-properties (point-min) (point-max)))
+        (org-capture-dock--submitting t))
+    (condition-case err
+        (progn
+          (when (or (string-blank-p text) (string-match-p "[\r\n]" text))
+            (user-error "Enter one line of task text"))
+          (let ((date (when schedule (org-capture-dock--read-date))))
+            (save-current-buffer (org-capture-dock--capture text date)))
+          (erase-buffer)
+          (org-capture-dock--status "Saved · Task › " 'success))
+      (quit
+       (org-capture-dock--status "Cancelled · Task › " 'warning)
+       (signal (car err) (cdr err)))
+      (error
+       (let ((detail (error-message-string err)))
+         (org-capture-dock--status "Failed · Task › " 'error detail)
+         (user-error "%s" detail))))))
+
+(defun org-capture-dock--workarea (frame)
+  (let ((monitor
+         (if org-capture-dock-monitor
+             (or (seq-find (lambda (attributes)
+                             (equal (alist-get 'name attributes)
+                                    org-capture-dock-monitor))
+                           (display-monitor-attributes-list frame))
+                 (user-error "Unknown monitor %s" org-capture-dock-monitor))
+           (frame-monitor-attributes frame))))
+    (or (alist-get 'workarea monitor) (alist-get 'geometry monitor))))
+
+(defun org-capture-dock--place (frame workarea)
+  (pcase-let ((`(,x ,y ,width ,height) workarea))
+    (let* ((right (memq org-capture-dock-position '(top-right bottom-right)))
+           (bottom (memq org-capture-dock-position '(bottom-left bottom-right)))
+           (margin org-capture-dock-margin)
+           (left (+ x (if right
+                          (max margin (- width (frame-outer-width frame) margin))
+                        margin)))
+           (top (+ y (if bottom
+                         (max margin (- height (frame-outer-height frame) margin))
+                       margin))))
+      (modify-frame-parameters frame
+                               `((left . (+ ,left)) (top . (+ ,top)))))))
+
+(defun org-capture-dock--place-after-resize (window)
+  (let* ((frame (window-frame window))
+         (workarea (frame-parameter frame 'org-capture-dock-workarea)))
+    (when workarea
+      (org-capture-dock--place frame workarea))))
+
+;;;###autoload
+(defun org-capture-dock-start ()
+  "Show the capture dock without requesting keyboard focus."
+  (interactive)
+  (unless (frame-live-p org-capture-dock--frame)
+    (let* ((origin (selected-frame))
+           (system (window-system origin))
+           (hyprland (and (memq system '(pgtk x))
+                          (getenv "HYPRLAND_INSTANCE_SIGNATURE")))
+           (native-x (and (eq system 'x) (not hyprland)))
+           (workarea (when (or native-x (memq system '(ns w32)))
+                       (org-capture-dock--workarea origin)))
+           (ewmh (when native-x
+                   (let ((atoms (x-window-property "_NET_SUPPORTED" origin "ATOM" 0 nil t)))
+                     (if (symbolp atoms) (list atoms) atoms))))
+           frame)
+      (unless (memq system '(w32 ns x pgtk))
+        (user-error "Start the dock from a graphical Emacs frame"))
+      (unless (memq org-capture-dock-display-style '(auto overlay))
+        (user-error "This environment has no space-reserving dock backend"))
+      (unless (buffer-live-p org-capture-dock--buffer)
+        (setq org-capture-dock--buffer (generate-new-buffer "*Org Capture Dock*"))
+        (with-current-buffer org-capture-dock--buffer
+          (org-capture-dock-mode)
+          (add-hook 'window-size-change-functions
+                    #'org-capture-dock--place-after-resize nil t)))
+      (unwind-protect
+          (save-selected-window
+            (setq frame
+                  (make-frame
+                   `((name . "org-capture-dock")
+                     (title . "org-capture-dock")
+                     (visibility . nil)
+                     (fullscreen . nil)
+                     (minibuffer . ,(minibuffer-window origin))
+                     (font . ,(frame-parameter origin 'font))
+                     (width . ,org-capture-dock-width)
+                     (height . 1)
+                     (min-height . 1)
+                     (internal-border-width . 4)
+                     (menu-bar-lines . 0)
+                     (tool-bar-lines . 0)
+                     (tab-bar-lines . 0)
+                     (vertical-scroll-bars . nil)
+                     (horizontal-scroll-bars . nil)
+                     (undecorated . t)
+                     (unsplittable . t)
+                     (no-focus-on-map . t)
+                     (user-position . ,native-x)
+                     (org-capture-dock-workarea . ,workarea)
+                     (skip-taskbar . ,(and hyprland t))
+                     (z-group . ,(and (memq system '(ns w32)) 'above)))))
+            (set-window-buffer (frame-root-window frame) org-capture-dock--buffer)
+            (when workarea
+              (org-capture-dock--place frame workarea))
+            (make-frame-visible frame)
+            (when (seq-contains-p ewmh '_NET_WM_DESKTOP)
+              ;; EWMH uses 0xffffffff for every desktop and 1 for an application request.
+              (x-send-client-message frame 0 frame "_NET_WM_DESKTOP" 32
+                                     '((65535 . 65535) 1)))
+            (when (seq-contains-p ewmh '_NET_WM_STATE_ABOVE)
+              (set-frame-parameter frame 'z-group 'above))
+            (setq org-capture-dock--frame frame))
+        (when (and (frame-live-p frame) (not (eq frame org-capture-dock--frame)))
+          (delete-frame frame))))))
+
+;;;###autoload
+(defun org-capture-dock-stop ()
+  "Close the capture dock, retaining the unsent input in Emacs."
+  (interactive)
+  (when (frame-live-p org-capture-dock--frame)
+    (delete-frame org-capture-dock--frame))
+  (setq org-capture-dock--frame nil))
+
+;;;###autoload
+(defun org-capture-dock-toggle ()
+  "Toggle visibility of the capture dock."
+  (interactive)
+  (if (frame-live-p org-capture-dock--frame)
+      (org-capture-dock-stop)
+    (org-capture-dock-start)))
+
+;;;###autoload
+(defun org-capture-dock-focus ()
+  "Focus the capture dock for keyboard input, starting it if needed."
+  (interactive)
+  (org-capture-dock-start)
+  (select-frame-set-input-focus org-capture-dock--frame))
+
+(provide 'org-capture-dock)
+;;; org-capture-dock.el ends here
