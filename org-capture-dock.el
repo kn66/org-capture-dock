@@ -30,7 +30,8 @@
   :type 'string)
 
 (defcustom org-capture-dock-width 42
-  "Requested width of the input frame in character columns.
+  "Base width of the input frame in character columns.
+The frame grows with the input, up to the monitor's available width.
 The window manager may set the final size."
   :type 'natnum)
 
@@ -62,9 +63,75 @@ compositor-managed, select the monitor in the compositor's window rule."
 (defvar-local org-capture-dock--prompt nil)
 (defvar org-capture-dock--submitting nil)
 
+(defun org-capture-dock--resize-hyprland (frame requested-width workarea)
+  (when-let* (((eq (window-system frame) 'pgtk))
+              ((getenv "HYPRLAND_INSTANCE_SIGNATURE"))
+              (hyprctl (executable-find "hyprctl")))
+    (with-temp-buffer
+      (let ((default-directory "/"))
+        (when (equal 0 (call-process hyprctl nil t nil "-j" "clients"))
+          (goto-char (point-min))
+          (when-let* ((client
+                       (seq-find
+                        (lambda (window)
+                          (and (eq (alist-get 'floating window) t)
+                               (equal (alist-get 'pid window) (emacs-pid))
+                               (equal (alist-get 'title window)
+                                      (frame-parameter frame 'title))))
+                        (json-parse-buffer :array-type 'list :object-type 'alist)))
+                      (address (alist-get 'address client))
+                      ((string-match-p "\\`0x[[:xdigit:]]+\\'" address)))
+            (pcase-let ((`(,width ,height) (alist-get 'size client))
+                        (`(,left ,top) (alist-get 'at client)))
+              (let ((target (if workarea
+                                (min requested-width
+                                     (max 1 (- (+ (nth 0 workarea) (nth 2 workarea))
+                                               left org-capture-dock-margin)))
+                              requested-width)))
+                (erase-buffer)
+                (when (or (= target width)
+                          (and (equal 0
+                                      (call-process
+                                       hyprctl nil t nil "--batch"
+                                       (format (concat "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"});"
+                                                       "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})")
+                                               target height address left top address)))
+                               (string-match-p "\\`[[:space:]]*ok[[:space:]]*ok[[:space:]]*\\'"
+                                               (buffer-string))))
+                  (set-frame-parameter frame 'org-capture-dock-requested-width requested-width)
+                  t)))))))))
+
+(defun org-capture-dock--fit-width (&optional frame)
+  (let* ((frame (or frame org-capture-dock--frame))
+         (window (and (frame-live-p frame) (frame-root-window frame))))
+    (when (and window (eq (window-buffer window) (current-buffer)))
+      (let* ((monitor (frame-monitor-attributes frame))
+             (workarea (or (frame-parameter frame 'org-capture-dock-workarea)
+                           (alist-get 'workarea monitor)
+                           (alist-get 'geometry monitor)))
+             (char-width (frame-char-width frame))
+             (body-width (window-body-width window t))
+             (screen-width (or (nth 2 workarea) (display-pixel-width frame)))
+             (limit (max char-width
+                         (- (if (> screen-width 0) screen-width most-positive-fixnum)
+                            (* 2 org-capture-dock-margin)
+                            (- (frame-outer-width frame) body-width))))
+             (text-width (car (window-text-pixel-size window nil nil limit)))
+             (columns (max org-capture-dock-width (1+ (ceiling text-width char-width))))
+             (width (* (min columns (/ limit char-width)) char-width)))
+        (let* ((width-change (- width body-width))
+               (requested-width (+ (frame-pixel-width frame) width-change))
+               (previous (frame-parameter frame 'org-capture-dock-requested-width)))
+          (when (or (/= width-change 0) (and previous (/= previous requested-width)))
+            (unless (org-capture-dock--resize-hyprland frame requested-width workarea)
+              (let ((frame-resize-pixelwise t))
+                (set-frame-width frame (+ (frame-text-width frame) width-change)
+                                 nil t)))))))))
+
 (defun org-capture-dock--status (label face &optional help)
   (overlay-put org-capture-dock--prompt 'before-string
-               (propertize label 'face face 'help-echo help)))
+               (propertize label 'face face 'help-echo help))
+  (org-capture-dock--fit-width))
 
 (defvar-keymap org-capture-dock-mode-map
   :doc "Keys for the Org capture dock input buffer."
@@ -79,9 +146,12 @@ compositor-managed, select the monitor in the compositor's window rule."
   (setq-local mode-line-format nil
               header-line-format nil
               truncate-lines t
+              hscroll-margin 0
               display-line-numbers nil
               show-trailing-whitespace nil)
   (setq org-capture-dock--prompt (make-overlay (point-min) (point-min)))
+  (add-hook 'after-change-functions (lambda (&rest _) (org-capture-dock--fit-width))
+            nil t)
   (org-capture-dock--status "Task › " 'org-capture-dock-prompt))
 
 (defun org-capture-dock--capture (text date)
@@ -145,17 +215,29 @@ compositor-managed, select the monitor in the compositor's window rule."
   (org-capture-dock-submit t))
 
 (defun org-capture-dock--read-date ()
-  (let* ((gui (display-graphic-p))
+  (let* ((dock (selected-frame))
+         (gui (display-graphic-p dock))
+         (windows (eq (window-system dock) 'w32))
          (calendar-setup (and gui 'calendar-only))
          (calendar-frame-parameters
           (append '((title . "Org Capture Dock Calendar")
                     (minibuffer . t)
+                    (fullscreen . nil)
+                    (no-focus-on-map . nil)
                     (menu-bar-lines . 0) (tool-bar-lines . 0))
                   calendar-frame-parameters))
          (org-read-date-popup-calendar (or gui org-read-date-popup-calendar))
          (org-overriding-default-time nil)
          (org-time-was-given nil))
-    (org-read-date nil nil nil "SCHEDULED" (current-time))))
+    (if windows
+        (unwind-protect
+            (minibuffer-with-setup-hook
+                (lambda ()
+                  (select-frame-set-input-focus (window-frame (minibuffer-window))))
+              (org-read-date nil nil nil "SCHEDULED" (current-time)))
+          (when (frame-live-p dock)
+            (select-frame-set-input-focus dock)))
+      (org-read-date nil nil nil "SCHEDULED" (current-time)))))
 
 (defun org-capture-dock-submit (&optional schedule)
   "Save the input through Org capture and clear it on success.
@@ -210,7 +292,13 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
 
 (defun org-capture-dock--place-after-resize (window)
   (let* ((frame (window-frame window))
-         (workarea (frame-parameter frame 'org-capture-dock-workarea)))
+         (workarea (frame-parameter frame 'org-capture-dock-workarea))
+         (body-width (window-body-width window t)))
+    (when (and (> (window-hscroll window) 0)
+               (<= (+ (car (window-text-pixel-size window nil nil body-width))
+                      (frame-char-width frame))
+                   body-width))
+      (set-window-hscroll window 0))
     (when workarea
       (org-capture-dock--place frame workarea))))
 
@@ -270,6 +358,8 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
             (when workarea
               (org-capture-dock--place frame workarea))
             (make-frame-visible frame)
+            (with-current-buffer org-capture-dock--buffer
+              (org-capture-dock--fit-width frame))
             (when (seq-contains-p ewmh '_NET_WM_DESKTOP)
               ;; EWMH uses 0xffffffff for every desktop and 1 for an application request.
               (x-send-client-message frame 0 frame "_NET_WM_DESKTOP" 32

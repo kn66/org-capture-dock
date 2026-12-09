@@ -45,12 +45,13 @@ hl.window_rule({
   no_initial_focus = true,
   no_anim = true,
   border_size = 1,
-  size = { 428, 32 },
-  move = { "monitor_w-window_w-16", "monitor_h-window_h-16" },
+  move = { 16, "monitor_h-window_h-16" },
 })
 ```
 
-This places the field in the bottom-right corner. The dimensions are in logical pixels. Increase the height for larger fonts or adjust the margins to clear existing panels. To choose an output, add a rule entry such as `monitor = "eDP-1"`. For older Hyprland releases, use the syntax documented for your version. Pinning applies to ordinary workspaces on the same output. Floating and full-screen windows can cover the dock. [Hyprland window rules](https://wiki.hypr.land/configuring/core/rules/window-rules/)
+This places the field in the bottom-left corner so it can grow to the right as you type. Adjust the offsets in logical pixels to clear existing panels. To choose an output, add a rule entry such as `monitor = "eDP-1"`. For older Hyprland releases, use the syntax documented for your version. Pinning applies to ordinary workspaces on the same output. Floating and full-screen windows can cover the dock. [Hyprland window rules](https://wiki.hypr.land/configuring/core/rules/window-rules/)
+
+With native Wayland Emacs, the dock uses Hyprland's Lua dispatchers through `hyprctl` to resize the floating frame. If you copied an older version of this rule, remove its `size` entry and recreate the dock.
 
 If tiling leaves the calendar too narrow, float the calendar opened by the dock with this rule.
 
@@ -67,7 +68,7 @@ hl.window_rule({
 These rules float the dock and keep it visible across workspaces on the same output. Adjust the top and left offsets to clear any panels.
 
 ```text
-for_window [title="^org-capture-dock$"] floating enable, border pixel 1, sticky enable, resize set 428 32, move position 16 36
+for_window [title="^org-capture-dock$"] floating enable, border pixel 1, sticky enable, move position 16 36
 no_focus [title="^org-capture-dock$"]
 for_window [title="^Org Capture Dock Calendar$"] floating enable
 ```
@@ -103,7 +104,7 @@ If you use an input method editor (IME), commit the composition before using a c
 | Option | Description |
 | --- | --- |
 | `org-capture-dock-template-key` | Org capture template key |
-| `org-capture-dock-width` | Requested frame width in character columns. The compositor can override it |
+| `org-capture-dock-width` | Base width in character columns. The dock grows with the input up to the monitor width and shrinks as you delete text. The compositor can override the requested size |
 | `org-capture-dock-display-style` | `auto` or `overlay`. Both use an overlay in the current implementation |
 | `org-capture-dock-position` | Work-area corner when Emacs places the frame |
 | `org-capture-dock-margin` | Work-area margin in pixels when Emacs places the frame |
