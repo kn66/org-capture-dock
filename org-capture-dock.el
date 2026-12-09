@@ -230,13 +230,18 @@ compositor-managed, select the monitor in the compositor's window rule."
          (org-overriding-default-time nil)
          (org-time-was-given nil))
     (if windows
-        (unwind-protect
-            (minibuffer-with-setup-hook
-                (lambda ()
-                  (select-frame-set-input-focus (window-frame (minibuffer-window))))
-              (org-read-date nil nil nil "SCHEDULED" (current-time)))
-          (when (frame-live-p dock)
-            (select-frame-set-input-focus dock)))
+        (let* (picker
+               ;; Org deletes the picker before returning from `org-read-date'.
+               (delete-frame-functions
+                (cons (lambda (frame)
+                        (when (and (eq frame picker) (frame-live-p dock))
+                          (select-frame-set-input-focus dock)))
+                      delete-frame-functions)))
+          (minibuffer-with-setup-hook
+              (lambda ()
+                (setq picker (window-frame (minibuffer-window)))
+                (select-frame-set-input-focus picker))
+            (org-read-date nil nil nil "SCHEDULED" (current-time))))
       (org-read-date nil nil nil "SCHEDULED" (current-time)))))
 
 (defun org-capture-dock-submit (&optional schedule)
@@ -247,14 +252,23 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
     (user-error "Use this command in the Org capture dock"))
   (when org-capture-dock--submitting
     (user-error "Org capture is already running"))
-  (let ((text (buffer-substring-no-properties (point-min) (point-max)))
-        (org-capture-dock--submitting t))
+  (let* ((dock (and (eq (selected-frame) org-capture-dock--frame)
+                    org-capture-dock--frame))
+         (host (and dock (window-frame (minibuffer-window dock))))
+         (text (buffer-substring-no-properties (point-min) (point-max)))
+         (org-capture-dock--submitting t))
     (condition-case err
         (progn
           (when (or (string-blank-p text) (string-match-p "[\r\n]" text))
             (user-error "Enter one line of task text"))
-          (let ((date (when schedule (org-capture-dock--read-date))))
-            (save-current-buffer (org-capture-dock--capture text date)))
+          (unwind-protect
+              (let ((date (when schedule (org-capture-dock--read-date))))
+                (if host
+                    (with-selected-frame host
+                      (org-capture-dock--capture text date))
+                  (save-current-buffer (org-capture-dock--capture text date))))
+            (when (and (frame-live-p dock) (eq (window-system dock) 'w32))
+              (select-frame-set-input-focus dock)))
           (erase-buffer)
           (org-capture-dock--status "Saved · Task › " 'success))
       (quit
@@ -355,6 +369,7 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                      (skip-taskbar . ,(and hyprland t))
                      (z-group . ,(and (memq system '(ns w32)) 'above)))))
             (set-window-buffer (frame-root-window frame) org-capture-dock--buffer)
+            (set-window-dedicated-p (frame-root-window frame) t)
             (when workarea
               (org-capture-dock--place frame workarea))
             (make-frame-visible frame)
