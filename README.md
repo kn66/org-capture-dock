@@ -106,6 +106,7 @@ If you use an input method editor (IME), commit the composition before using a c
 | `org-capture-dock-template-key` | Org capture template key |
 | `org-capture-dock-width` | Base width in character columns. The dock grows with the input up to the monitor width and shrinks as you delete text. The compositor can override the requested size |
 | `org-capture-dock-display-style` | `auto` or `overlay`. Both use an overlay in the current implementation |
+| `org-capture-dock-movable` | Defaults to `t` to request a title bar and keep the dock where you drag it. Set to `nil` for a borderless dock that returns to its configured corner when Emacs manages placement. Reopen the dock to apply. On Wayland, the compositor controls window decorations and movement |
 | `org-capture-dock-position` | Work-area corner when Emacs places the frame |
 | `org-capture-dock-margin` | Work-area margin in pixels when Emacs places the frame |
 | `org-capture-dock-monitor` | Monitor name when Emacs places the frame. Defaults to the invoking frame's monitor |

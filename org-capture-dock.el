@@ -39,6 +39,12 @@ The window manager may set the final size."
   "Display style to request.  Auto selects the available style."
   :type '(choice (const auto) (const overlay)))
 
+(defcustom org-capture-dock-movable t
+  "Whether to request a title bar and allow manual placement of the dock.
+When non-nil, resizing the input will preserve the dock's position.
+Restart the dock after changing this option."
+  :type 'boolean)
+
 (defcustom org-capture-dock-position 'bottom-right
   "Corner of the monitor work area to use when Emacs places the frame.
 Set this in the compositor's window rule when placement is compositor-managed."
@@ -361,11 +367,12 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                      (tab-bar-lines . 0)
                      (vertical-scroll-bars . nil)
                      (horizontal-scroll-bars . nil)
-                     (undecorated . t)
+                     (undecorated . ,(not org-capture-dock-movable))
                      (unsplittable . t)
                      (no-focus-on-map . t)
                      (user-position . ,native-x)
-                     (org-capture-dock-workarea . ,workarea)
+                     (org-capture-dock-workarea . ,(unless org-capture-dock-movable
+                                                     workarea))
                      (skip-taskbar . ,(and hyprland t))
                      (z-group . ,(and (memq system '(ns w32)) 'above)))))
             (set-window-buffer (frame-root-window frame) org-capture-dock--buffer)
