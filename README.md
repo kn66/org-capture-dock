@@ -49,7 +49,7 @@ hl.window_rule({
 })
 ```
 
-This places the field in the bottom-left corner so it can grow to the right as you type. Adjust the offsets in logical pixels to clear existing panels. To choose an output, add a rule entry such as `monitor = "eDP-1"`. For older Hyprland releases, use the syntax documented for your version. Pinning applies to ordinary workspaces on the same output. Floating and full-screen windows can cover the dock. [Hyprland window rules](https://wiki.hypr.land/configuring/core/rules/window-rules/)
+This opens the field in the bottom-left corner, where it grows to the right. If you move it to the right half of the output, it grows to the left. Adjust the offsets in logical pixels to clear existing panels. To choose an output, add a rule entry such as `monitor = "eDP-1"`. For older Hyprland releases, use the syntax documented for your version. Pinning applies to ordinary workspaces on the same output. Floating and full-screen windows can cover the dock. [Hyprland window rules](https://wiki.hypr.land/configuring/core/rules/window-rules/)
 
 With native Wayland Emacs, the dock uses Hyprland's Lua dispatchers through `hyprctl` to resize the floating frame. If you copied an older version of this rule, remove its `size` entry and recreate the dock.
 
@@ -85,6 +85,8 @@ In KWin, use Window Rules to set the position, screen, virtual desktops, and sta
 
 Click the input field or run `M-x org-capture-dock-focus`. For keyboard-only use, switch to Emacs through your window manager and run the focus command.
 
+On Windows, macOS, X11, and Hyprland, the dock grows toward the middle of the monitor. The edge nearest the side where you placed it stays fixed while you type or delete text. The input scrolls horizontally when the dock reaches its width limit. On other Wayland compositors, the dock uses a fixed width and scrolls horizontally.
+
 - **Enter** opens the same Org date picker as `C-c C-s` in a separate frame, with today as the default. Type a date or use the calendar controls, then press **Enter** to save the entry with `SCHEDULED`.
 - **Shift+Enter** saves without asking for a date. Use this shortcut for templates whose type is anything other than `entry`.
 - **C-g** cancels the date picker and returns to the field with your draft.
@@ -104,7 +106,7 @@ If you use an input method editor (IME), commit the composition before using a c
 | Option | Description |
 | --- | --- |
 | `org-capture-dock-template-key` | Org capture template key |
-| `org-capture-dock-width` | Base width in character columns. The dock grows with the input up to the monitor width and shrinks as you delete text. The compositor can override the requested size |
+| `org-capture-dock-width` | Base width in character columns. On backends with automatic resizing, the available space limits growth. On other backends, this is the requested fixed width |
 | `org-capture-dock-display-style` | `auto` or `overlay`. Both use an overlay in the current implementation |
 | `org-capture-dock-movable` | Defaults to `t` to request a title bar and keep the dock where you drag it. Set to `nil` for a borderless dock that returns to its configured corner when Emacs manages placement. Reopen the dock to apply. On Wayland, the compositor controls window decorations and movement |
 | `org-capture-dock-position` | Work-area corner when Emacs places the frame |
@@ -155,7 +157,7 @@ Headless Sway tests covered focus on startup, workspace switching on one output,
 
 ## Run the automated tests
 
-The ERT suite exercises Org capture, draft retention on failure, corner placement with negative coordinates, and monitor selection.
+The ERT suite exercises Org capture, draft retention on failure, monitor selection, and dock placement and resizing on monitors with negative coordinates.
 
 ```sh
 emacs -Q --batch -L . -l test/org-capture-dock-test.el -f ert-run-tests-batch-and-exit

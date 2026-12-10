@@ -154,6 +154,35 @@
           (org-capture-dock--place nil workarea)
           (should (equal placement `((left . (+ ,left)) (top . (+ ,top))))))))))
 
+(ert-deftest org-capture-dock-resizes-from-the-placed-edge ()
+  (let ((org-capture-dock-margin 8)
+        (workarea '(-1920 24 1920 1056)))
+    (dolist (example '((-1880 -1880 -1880 1872)
+                       (-440 -1290 -1912 1872)))
+      (pcase-let* ((`(,initial-left ,grown-left ,max-left ,max-width) example)
+                   (`(,x ,width ,state)
+                    (org-capture-dock--resize-plan
+                     (list initial-left 900 400 40) workarea 1250 nil)))
+        (should (equal (list x width) (list grown-left 1250)))
+        (pcase-let ((`(,x ,width ,state)
+                     (org-capture-dock--resize-plan
+                      (list x 900 width 40) workarea 4000 state)))
+          (should (equal (list x width) (list max-left max-width)))
+          (should (equal (seq-take (org-capture-dock--resize-plan
+                                    (list x 900 width 40) workarea 400 state)
+                                   2)
+                         (list initial-left 400))))))))
+
+(ert-deftest org-capture-dock-changes-direction-after-moving ()
+  (let* ((org-capture-dock-margin 8)
+         (workarea '(0 0 1920 1080))
+         (state (nth 2 (org-capture-dock--resize-plan
+                        '(40 900 400 40) workarea 600 nil))))
+    (should (equal (seq-take (org-capture-dock--resize-plan
+                              '(1280 800 600 40) workarea 800 state)
+                             2)
+                   '(1080 800)))))
+
 (ert-deftest org-capture-dock-selects-named-monitor-on-invoking-display ()
   (let ((org-capture-dock-monitor "external"))
     (cl-letf (((symbol-function 'display-monitor-attributes-list)

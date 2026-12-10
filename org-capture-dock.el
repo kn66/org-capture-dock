@@ -31,8 +31,8 @@
 
 (defcustom org-capture-dock-width 42
   "Base width of the input frame in character columns.
-The frame grows with the input, up to the monitor's available width.
-The window manager may set the final size."
+Where the frame can be positioned, it grows within the monitor's work area.
+Otherwise it keeps its base width and the input scrolls horizontally."
   :type 'natnum)
 
 (defcustom org-capture-dock-display-style 'auto
@@ -41,7 +41,8 @@ The window manager may set the final size."
 
 (defcustom org-capture-dock-movable t
   "Whether to request a title bar and allow manual placement of the dock.
-When non-nil, resizing the input will preserve the dock's position.
+When non-nil, resizing the input keeps the edge nearest the side
+of the monitor where the dock was placed.
 Restart the dock after changing this option."
   :type 'boolean)
 
@@ -69,70 +70,158 @@ compositor-managed, select the monitor in the compositor's window rule."
 (defvar-local org-capture-dock--prompt nil)
 (defvar org-capture-dock--submitting nil)
 
-(defun org-capture-dock--resize-hyprland (frame requested-width workarea)
-  (when-let* (((eq (window-system frame) 'pgtk))
-              ((getenv "HYPRLAND_INSTANCE_SIGNATURE"))
-              (hyprctl (executable-find "hyprctl")))
-    (with-temp-buffer
-      (let ((default-directory "/"))
-        (when (equal 0 (call-process hyprctl nil t nil "-j" "clients"))
-          (goto-char (point-min))
-          (when-let* ((client
-                       (seq-find
-                        (lambda (window)
-                          (and (eq (alist-get 'floating window) t)
-                               (equal (alist-get 'pid window) (emacs-pid))
-                               (equal (alist-get 'title window)
-                                      (frame-parameter frame 'title))))
-                        (json-parse-buffer :array-type 'list :object-type 'alist)))
-                      (address (alist-get 'address client))
-                      ((string-match-p "\\`0x[[:xdigit:]]+\\'" address)))
-            (pcase-let ((`(,width ,height) (alist-get 'size client))
-                        (`(,left ,top) (alist-get 'at client)))
-              (let ((target (if workarea
-                                (min requested-width
-                                     (max 1 (- (+ (nth 0 workarea) (nth 2 workarea))
-                                               left org-capture-dock-margin)))
-                              requested-width)))
-                (erase-buffer)
-                (when (or (= target width)
-                          (and (equal 0
-                                      (call-process
-                                       hyprctl nil t nil "--batch"
-                                       (format (concat "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"});"
-                                                       "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})")
-                                               target height address left top address)))
-                               (string-match-p "\\`[[:space:]]*ok[[:space:]]*ok[[:space:]]*\\'"
-                                               (buffer-string))))
-                  (set-frame-parameter frame 'org-capture-dock-requested-width requested-width)
-                  t)))))))))
+(defun org-capture-dock--resize-plan (rect workarea requested-width state
+                                          &optional fixed-edge)
+  "Return (LEFT WIDTH STATE) for RECT in WORKAREA.
+REQUESTED-WIDTH includes frame decorations.  FIXED-EDGE, when supplied,
+pins that edge to the work area margin.  STATE is from the previous plan.
+Remember positions on both sides of a request while a window manager can
+still report the old position."
+  (pcase-let* ((`(,left ,top ,width ,_) rect)
+               (`(,area-left ,_ ,area-width ,_) workarea)
+               (`(,edge ,anchor ,previous-area ,expected ,before ,_) state)
+               (position (cons left top))
+               (margin (min org-capture-dock-margin (/ (1- area-width) 2)))
+               (min-left (+ area-left margin))
+               (max-right (+ area-left area-width (- margin))))
+    (cond
+     (fixed-edge
+      (setq edge fixed-edge
+            anchor (if (eq edge 'right) max-right min-left)))
+     ((and (equal workarea previous-area)
+           (or (equal position expected) (equal position before))))
+     (t
+      (setq edge (if (>= (+ (* 2 (- left area-left)) width) area-width)
+                     'right 'left)
+            anchor (if (eq edge 'right) (+ left width) left))))
+    (let* ((right (eq edge 'right))
+           (anchor (if right
+                       (min max-right (max (1+ min-left) anchor))
+                     (max min-left (min (1- max-right) anchor))))
+           (target-width (min requested-width
+                              (if right (- anchor min-left) (- max-right anchor))))
+           (target-left (if right (- anchor target-width) anchor)))
+      (list target-left target-width
+            (list edge anchor workarea (cons target-left top) position target-width)))))
+
+(defun org-capture-dock--wanted-body-width (window limit)
+  (let* ((char-width (frame-char-width (window-frame window)))
+         (text-width (car (window-text-pixel-size window nil nil limit))))
+    (* char-width (max org-capture-dock-width
+                       (1+ (ceiling text-width char-width))))))
+
+(defun org-capture-dock--resize-native (frame window)
+  (let* ((fixed-workarea (frame-parameter frame 'org-capture-dock-workarea))
+         (monitor (frame-monitor-attributes frame))
+         (workarea (or fixed-workarea (alist-get 'workarea monitor)
+                       (alist-get 'geometry monitor)))
+         (position (alist-get 'outer-position (frame-geometry frame))))
+    (when (and workarea (> (nth 2 workarea) 0) position)
+      (let* ((left (car position))
+             (outer-width (frame-outer-width frame))
+             (overhead (- outer-width (window-body-width window t)))
+             (requested (+ overhead (org-capture-dock--wanted-body-width
+                                     window (max 1 (- (nth 2 workarea) overhead)))))
+             (rect (list left (cdr position) outer-width (frame-outer-height frame)))
+             (previous-plan (frame-parameter frame 'org-capture-dock-resize-state))
+             (fixed-edge (when fixed-workarea
+                           (if (memq org-capture-dock-position '(top-right bottom-right))
+                               'right 'left))))
+        (pcase-let* ((`(,target-left ,target-width ,state)
+                      (org-capture-dock--resize-plan
+                       rect workarea requested previous-plan fixed-edge))
+                     (frame-resize-pixelwise t))
+          (set-frame-parameter frame 'org-capture-dock-resize-state state)
+          (let ((parameters nil))
+            (when (or (/= target-left left)
+                      (and previous-plan (/= target-left (car (nth 3 previous-plan)))))
+              (push `(top . (+ ,(cdr position))) parameters)
+              (push `(left . (+ ,target-left)) parameters))
+            (when (or (/= target-width outer-width)
+                      (and previous-plan (/= target-width (nth 5 previous-plan))))
+              (push `(width . (text-pixels . ,(max 1 (+ (frame-text-width frame)
+                                                       (- target-width outer-width)))))
+                    parameters))
+            (when parameters
+              (modify-frame-parameters frame parameters))))))))
+
+(defun org-capture-dock--hyprland-json (hyprctl &rest arguments)
+  (with-temp-buffer
+    (let ((default-directory "/"))
+      (condition-case nil
+          (when (equal 0 (apply #'call-process hyprctl nil t nil "-j" arguments))
+            (goto-char (point-min))
+            (json-parse-buffer :array-type 'list :object-type 'alist))
+        ((file-error json-parse-error) nil)))))
+
+(defun org-capture-dock--hyprland-workarea (monitor)
+  (when-let* ((scale (alist-get 'scale monitor))
+              ((and (numberp scale) (> scale 0))))
+    (pcase-let* ((`(,left ,top ,right ,bottom) (alist-get 'reserved monitor))
+                 (rotated (= (% (alist-get 'transform monitor) 2) 1))
+                 (width (alist-get (if rotated 'height 'width) monitor))
+                 (height (alist-get (if rotated 'width 'height) monitor)))
+      (list (+ (alist-get 'x monitor) left)
+            (+ (alist-get 'y monitor) top)
+            (- (floor width scale) left right)
+            (- (floor height scale) top bottom)))))
+
+(defun org-capture-dock--resize-hyprland (frame window)
+  (when-let*
+      ((hyprctl (executable-find "hyprctl"))
+       (client (seq-find
+                (lambda (entry)
+                  (and (eq (alist-get 'floating entry) t)
+                       (equal (alist-get 'pid entry) (emacs-pid))
+                       (equal (alist-get 'title entry) (frame-parameter frame 'title))))
+                (org-capture-dock--hyprland-json hyprctl "clients")))
+       (address (alist-get 'address client))
+       ((string-match-p "\\`0x[[:xdigit:]]+\\'" address))
+       (monitor (seq-find
+                 (lambda (entry) (equal (alist-get 'id entry) (alist-get 'monitor client)))
+                 (org-capture-dock--hyprland-json hyprctl "monitors")))
+       (workarea (org-capture-dock--hyprland-workarea monitor))
+       ((> (nth 2 workarea) 0))
+       (scale (alist-get 'scale monitor))
+       (size-ratio
+        (if (and (eq (window-system frame) 'x) (/= scale 1))
+            (let ((option (org-capture-dock--hyprland-json
+                           hyprctl "getoption" "xwayland.force_zero_scaling")))
+              (pcase (or (alist-get 'bool option) (alist-get 'int option))
+                ((or :false 0) 1)
+                ((or 't 1) (/ 1.0 scale))))
+          1)))
+    (pcase-let* ((`(,left ,top) (alist-get 'at client))
+                 (`(,width ,height) (alist-get 'size client))
+                 (body-width (window-body-width window t))
+                 (wanted (org-capture-dock--wanted-body-width
+                          window (max 1 (ceiling (nth 2 workarea) size-ratio))))
+                 (requested (round (* size-ratio
+                                      (+ (frame-pixel-width frame) (- wanted body-width)))))
+                 (`(,target-left ,target-width ,state)
+                  (org-capture-dock--resize-plan
+                   (list left top width height) workarea requested
+                   (frame-parameter frame 'org-capture-dock-resize-state))))
+      (when (or (and (= target-left left) (= target-width width))
+                (with-temp-buffer
+                  (let ((default-directory "/")
+                        (resize (format "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"})"
+                                        target-width height address))
+                        (move (format "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})"
+                                      target-left top address)))
+                    (and (equal 0 (call-process hyprctl nil t nil "--batch"
+                                                (concat resize ";" move)))
+                         (string-match-p "\\`[[:space:]]*ok[[:space:]]*ok[[:space:]]*\\'"
+                                         (buffer-string))))))
+        (set-frame-parameter frame 'org-capture-dock-resize-state state)))))
 
 (defun org-capture-dock--fit-width (&optional frame)
   (let* ((frame (or frame org-capture-dock--frame))
          (window (and (frame-live-p frame) (frame-root-window frame))))
     (when (and window (eq (window-buffer window) (current-buffer)))
-      (let* ((monitor (frame-monitor-attributes frame))
-             (workarea (or (frame-parameter frame 'org-capture-dock-workarea)
-                           (alist-get 'workarea monitor)
-                           (alist-get 'geometry monitor)))
-             (char-width (frame-char-width frame))
-             (body-width (window-body-width window t))
-             (screen-width (or (nth 2 workarea) (display-pixel-width frame)))
-             (limit (max char-width
-                         (- (if (> screen-width 0) screen-width most-positive-fixnum)
-                            (* 2 org-capture-dock-margin)
-                            (- (frame-outer-width frame) body-width))))
-             (text-width (car (window-text-pixel-size window nil nil limit)))
-             (columns (max org-capture-dock-width (1+ (ceiling text-width char-width))))
-             (width (* (min columns (/ limit char-width)) char-width)))
-        (let* ((width-change (- width body-width))
-               (requested-width (+ (frame-pixel-width frame) width-change))
-               (previous (frame-parameter frame 'org-capture-dock-requested-width)))
-          (when (or (/= width-change 0) (and previous (/= previous requested-width)))
-            (unless (org-capture-dock--resize-hyprland frame requested-width workarea)
-              (let ((frame-resize-pixelwise t))
-                (set-frame-width frame (+ (frame-text-width frame) width-change)
-                                 nil t)))))))))
+      (pcase (frame-parameter frame 'org-capture-dock-resize-backend)
+        ('hyprland (org-capture-dock--resize-hyprland frame window))
+        ('native (org-capture-dock--resize-native frame window))))))
 
 (defun org-capture-dock--status (label face &optional help)
   (overlay-put org-capture-dock--prompt 'before-string
@@ -373,6 +462,8 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                      (user-position . ,native-x)
                      (org-capture-dock-workarea . ,(unless org-capture-dock-movable
                                                      workarea))
+                     (org-capture-dock-resize-backend . ,(cond (hyprland 'hyprland)
+                                                               (workarea 'native)))
                      (skip-taskbar . ,(and hyprland t))
                      (z-group . ,(and (memq system '(ns w32)) 'above)))))
             (set-window-buffer (frame-root-window frame) org-capture-dock--buffer)
