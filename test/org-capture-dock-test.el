@@ -138,6 +138,74 @@
         (should (equal (buffer-string) "Check logs"))))
     (should (equal (org-capture-dock-test--contents inbox) ""))))
 
+(ert-deftest org-capture-dock-note-keeps-both-drafts-and-saves-literally ()
+  (org-capture-dock-test--with-inbox
+    (let* ((org-directory (make-temp-file "org-capture-dock-notes-" t))
+           (org-capture-dock-note-directory "notes")
+           (notes (expand-file-name "notes" org-directory)))
+      (unwind-protect
+          (progn
+            (insert "Pending task")
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (insert "GitLab デプロイ手順")
+            (call-interactively (key-binding (kbd "RET")))
+            (insert "1. git pull\n2. Keep %? and %^{value} literally")
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (should (equal (buffer-string) "Pending task"))
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (should (equal (buffer-string)
+                           "GitLab デプロイ手順\n1. git pull\n2. Keep %? and %^{value} literally"))
+            (call-interactively (key-binding (kbd "C-c C-c")))
+            (should (equal (buffer-string) "Pending task"))
+            (let* ((files (directory-files notes t "\\.org\\'"))
+                   (contents (org-capture-dock-test--contents (car files))))
+              (should (= (length files) 1))
+              (should (string-match-p "\\`[0-9]\\{8\\}-[0-9]\\{6\\}--GitLab.*デプロイ手順\\.org\\'"
+                                      (file-name-nondirectory (car files))))
+              (should (string-prefix-p "#+title: GitLab デプロイ手順\n" contents))
+              (should (string-match-p "^#\\+date: \\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} "
+                                      contents))
+              (should (string-match-p (regexp-quote "1. git pull\n2. Keep %? and %^{value} literally")
+                                      contents)))
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (should (equal (buffer-string) ""))
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (should (equal (buffer-string) "Pending task"))
+            (call-interactively (key-binding (kbd "S-<return>")))
+            (should (equal (org-capture-dock-test--contents inbox) "* TODO Pending task\n")))
+        (delete-directory org-directory t)))))
+
+(ert-deftest org-capture-dock-note-save-failure-keeps-draft ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-capture-dock-note-directory inbox))
+      (call-interactively (key-binding (kbd "C-c C-m")))
+      (insert "GitLab\n1. Check status")
+      (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'user-error)
+      (should (equal (buffer-string) "GitLab\n1. Check status"))
+      (should (equal (org-capture-dock-test--contents inbox) "")))))
+
+(ert-deftest org-capture-dock-cancelled-encryption-keeps-draft-without-saving ()
+  (org-capture-dock-test--with-inbox
+    (require 'epa-file)
+    (let* ((org-capture-dock-note-directory (make-temp-file "org-capture-dock-notes-" t))
+           (epa-file-select-keys 'never)
+           (draft "GitLab login\nDummy secret"))
+      (unwind-protect
+          (progn
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (call-interactively (key-binding (kbd "C-c C-e")))
+            (insert draft)
+            (cl-letf (((symbol-function 'epg-encrypt-string)
+                       (lambda (&rest _) (signal 'quit nil))))
+              (should (eq (condition-case nil
+                              (call-interactively (key-binding (kbd "C-c C-c")))
+                            (quit 'cancelled))
+                          'cancelled)))
+            (should (equal (buffer-string) draft))
+            (should-not (directory-files org-capture-dock-note-directory nil
+                                         directory-files-no-dot-files-regexp)))
+        (delete-directory org-capture-dock-note-directory t)))))
+
 (ert-deftest org-capture-dock-places-at-monitor-workarea-corners ()
   (let ((org-capture-dock-margin 8)
         (workarea '(-1920 24 1920 1056))

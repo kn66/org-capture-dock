@@ -29,6 +29,10 @@
   "Key of an existing Org capture template containing a plain %i."
   :type 'string)
 
+(defcustom org-capture-dock-note-directory "notes"
+  "Directory for standalone notes, absolute or relative to `org-directory'."
+  :type 'directory)
+
 (defcustom org-capture-dock-width 42
   "Base width of the input frame in character columns.
 Where the frame can be positioned, it grows within the monitor's work area.
@@ -68,6 +72,9 @@ compositor-managed, select the monitor in the compositor's window rule."
 (defvar org-capture-dock--frame nil)
 (defvar org-capture-dock--buffer nil)
 (defvar-local org-capture-dock--prompt nil)
+(defvar-local org-capture-dock--kind 'todo)
+(defvar-local org-capture-dock--other-draft "")
+(defvar-local org-capture-dock--encrypt nil)
 (defvar org-capture-dock--submitting nil)
 
 (defun org-capture-dock--resize-plan (rect workarea requested-width state
@@ -110,7 +117,15 @@ still report the old position."
     (* char-width (max org-capture-dock-width
                        (1+ (ceiling text-width char-width))))))
 
-(defun org-capture-dock--resize-native (frame window)
+(defun org-capture-dock--resized-top (top height target-height workarea)
+  (pcase-let ((`(,_ ,area-top ,_ ,area-height) workarea))
+    (let ((bottom (if org-capture-dock-movable
+                      (> (+ (* 2 (- top area-top)) height) area-height)
+                    (memq org-capture-dock-position '(bottom-left bottom-right)))))
+      (max area-top (min (+ area-top area-height (- target-height))
+                         (if bottom (+ top height (- target-height)) top))))))
+
+(defun org-capture-dock--resize-native (frame window &optional lines)
   (let* ((fixed-workarea (frame-parameter frame 'org-capture-dock-workarea))
          (monitor (frame-monitor-attributes frame))
          (workarea (or fixed-workarea (alist-get 'workarea monitor)
@@ -142,6 +157,14 @@ still report the old position."
               (push `(width . (text-pixels . ,(max 1 (+ (frame-text-width frame)
                                                        (- target-width outer-width)))))
                     parameters))
+            (when lines
+              (let* ((height (frame-outer-height frame))
+                     (new-height (+ height (- (* lines (frame-char-height frame))
+                                              (frame-text-height frame))))
+                     (top (org-capture-dock--resized-top (cdr position) height
+                                                         new-height workarea)))
+                (setf (alist-get 'height parameters) lines
+                      (alist-get 'top parameters) (list '+ top))))
             (when parameters
               (modify-frame-parameters frame parameters))))))))
 
@@ -166,7 +189,7 @@ still report the old position."
             (- (floor width scale) left right)
             (- (floor height scale) top bottom)))))
 
-(defun org-capture-dock--resize-hyprland (frame window)
+(defun org-capture-dock--resize-hyprland (frame window &optional lines)
   (when-let*
       ((hyprctl (executable-find "hyprctl"))
        (client (seq-find
@@ -193,6 +216,16 @@ still report the old position."
           1)))
     (pcase-let* ((`(,left ,top) (alist-get 'at client))
                  (`(,width ,height) (alist-get 'size client))
+                 (target-height (if lines
+                                    (round (* size-ratio
+                                              (+ (- (frame-pixel-height frame)
+                                                    (frame-text-height frame))
+                                                 (* lines (frame-char-height frame)))))
+                                  height))
+                 (target-top (if lines
+                                 (org-capture-dock--resized-top
+                                  top height target-height workarea)
+                               top))
                  (body-width (window-body-width window t))
                  (wanted (org-capture-dock--wanted-body-width
                           window (max 1 (ceiling (nth 2 workarea) size-ratio))))
@@ -202,56 +235,128 @@ still report the old position."
                   (org-capture-dock--resize-plan
                    (list left top width height) workarea requested
                    (frame-parameter frame 'org-capture-dock-resize-state))))
-      (when (or (and (= target-left left) (= target-width width))
+      (when (or (and (= target-left left) (= target-width width) (= target-height height))
                 (with-temp-buffer
                   (let ((default-directory "/")
                         (resize (format "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"})"
-                                        target-width height address))
+                                        target-width target-height address))
                         (move (format "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})"
-                                      target-left top address)))
+                                      target-left target-top address)))
                     (and (equal 0 (call-process hyprctl nil t nil "--batch"
                                                 (concat resize ";" move)))
                          (string-match-p "\\`[[:space:]]*ok[[:space:]]*ok[[:space:]]*\\'"
                                          (buffer-string))))))
-        (set-frame-parameter frame 'org-capture-dock-resize-state state)))))
+        (set-frame-parameter frame 'org-capture-dock-resize-state state)
+        t))))
 
-(defun org-capture-dock--fit-width (&optional frame)
+(defun org-capture-dock--fit-width (&optional frame lines)
   (let* ((frame (or frame org-capture-dock--frame))
          (window (and (frame-live-p frame) (frame-root-window frame))))
     (when (and window (eq (window-buffer window) (current-buffer)))
       (pcase (frame-parameter frame 'org-capture-dock-resize-backend)
-        ('hyprland (org-capture-dock--resize-hyprland frame window))
-        ('native (org-capture-dock--resize-native frame window))))))
+        ('hyprland
+         (unless (org-capture-dock--resize-hyprland frame window lines)
+           (when lines (set-frame-height frame lines))))
+        ('native (org-capture-dock--resize-native frame window lines))
+        (_ (when lines (set-frame-height frame lines)))))))
 
-(defun org-capture-dock--status (label face &optional help)
-  (overlay-put org-capture-dock--prompt 'before-string
-               (propertize label 'face face 'help-echo help))
-  (org-capture-dock--fit-width))
+(defun org-capture-dock--button (label command help &optional active)
+  (let ((map (make-sparse-keymap))
+        (click (lambda (event)
+                 (interactive "e")
+                 (with-selected-window (posn-window (event-start event))
+                   (funcall command)))))
+    (define-key map [mouse-1] click)
+    (define-key map [header-line mouse-1] click)
+    (propertize label 'keymap map 'local-map map 'mouse-face 'highlight 'help-echo help
+                'face (if active 'bold 'link))))
+
+(defun org-capture-dock--status (&optional label face help lines)
+  (let* ((note (eq org-capture-dock--kind 'note))
+         (controls
+          (concat
+           (org-capture-dock--button (if note "TODO" "[TODO]")
+                                     (lambda () (org-capture-dock--select-kind 'todo))
+                                     "Write a TODO (C-c C-m)" (not note))
+           " "
+           (org-capture-dock--button (if note "[Note]" "Note")
+                                     (lambda () (org-capture-dock--select-kind 'note))
+                                     "Write a standalone note (C-c C-m)" note)
+           (when note
+             (concat " " (org-capture-dock--button
+                          (if org-capture-dock--encrypt "[x] Encrypt" "[ ] Encrypt")
+                          #'org-capture-dock-toggle-encryption "Toggle encryption (C-c C-e)")
+                     " " (org-capture-dock--button
+                          "Save" #'org-capture-dock-submit "Save note (C-c C-c)")))
+           (when label (propertize (concat " · " label) 'face face 'help-echo help)))))
+    (setq-local header-line-format (when note controls))
+    (overlay-put org-capture-dock--prompt 'before-string
+                 (unless note
+                   (concat controls (propertize " › " 'face 'org-capture-dock-prompt))))
+    (force-mode-line-update))
+  (org-capture-dock--fit-width nil lines))
+
+(defun org-capture-dock--select-kind (kind &optional label face)
+  (unless (eq kind org-capture-dock--kind)
+    (when org-capture-dock--submitting (user-error "Capture is in progress"))
+    (let ((draft (buffer-substring-no-properties (point-min) (point-max)))
+          (inhibit-modification-hooks t)
+          (buffer-undo-list t))
+      (erase-buffer)
+      (insert org-capture-dock--other-draft)
+      (setq org-capture-dock--other-draft draft
+            org-capture-dock--kind kind))
+    ;; Undo must never restore the other mode's text into this draft.
+    (unless (eq buffer-undo-list t) (setq buffer-undo-list nil))
+    (org-capture-dock--status label face nil (if (eq kind 'note) 7 1))))
+
+(defun org-capture-dock-toggle-kind ()
+  "Switch between the TODO and note drafts."
+  (interactive)
+  (org-capture-dock--select-kind (if (eq org-capture-dock--kind 'todo) 'note 'todo)))
+
+(defun org-capture-dock-toggle-encryption ()
+  "Toggle EasyPG encryption for notes."
+  (interactive)
+  (unless (eq org-capture-dock--kind 'note) (user-error "Switch to Note first"))
+  (when org-capture-dock--submitting (user-error "Capture is in progress"))
+  (setq org-capture-dock--encrypt (not org-capture-dock--encrypt))
+  (org-capture-dock--status))
+
+(defun org-capture-dock-return ()
+  "Insert a newline in a note or schedule a TODO."
+  (interactive)
+  (if (eq org-capture-dock--kind 'note) (newline)
+    (org-capture-dock-submit-scheduled)))
 
 (defvar-keymap org-capture-dock-mode-map
   :doc "Keys for the Org capture dock input buffer."
-  "RET" #'org-capture-dock-submit-scheduled
-  "<return>" #'org-capture-dock-submit-scheduled
+  "RET" #'org-capture-dock-return
+  "<return>" #'org-capture-dock-return
   "S-RET" #'org-capture-dock-submit
   "S-<return>" #'org-capture-dock-submit
+  "C-c C-c" #'org-capture-dock-submit
+  "C-c C-m" #'org-capture-dock-toggle-kind
+  "C-c C-e" #'org-capture-dock-toggle-encryption
   "C-c C-q" #'org-capture-dock-stop)
 
 (define-derived-mode org-capture-dock-mode text-mode "Capture Dock"
-  "Edit a single task for Org capture."
+  "Edit a TODO or a standalone note for Org capture."
   (setq-local mode-line-format nil
               header-line-format nil
               truncate-lines t
               hscroll-margin 0
               display-line-numbers nil
               show-trailing-whitespace nil)
+  (auto-save-mode -1)
   (setq org-capture-dock--prompt (make-overlay (point-min) (point-min)))
   (add-hook 'after-change-functions (lambda (&rest _) (org-capture-dock--fit-width))
             nil t)
-  (org-capture-dock--status "Task › " 'org-capture-dock-prompt))
+  (org-capture-dock--status))
 
-(defun org-capture-dock--capture (text date)
+(defun org-capture-dock--capture (text date &optional template)
   (let* ((entry (copy-tree
-                 (org-capture-select-template org-capture-dock-template-key)))
+                 (or template (org-capture-select-template org-capture-dock-template-key))))
          (token (format "ORG-CAPTURE-DOCK-%s"
                         (md5 (format "%S/%S" (current-time) (random)))))
          (org-capture-initial token)
@@ -304,6 +409,83 @@ still report the old position."
                                          :no-save t))
                   (ignore-errors (org-capture-kill)))))))))))
 
+(defvar epa-inhibit)
+(declare-function epa-file-write-region "epa-file")
+
+(defun org-capture-dock--publish-note (target destination)
+  (condition-case err
+      (add-name-to-file target destination)
+    (file-already-exists (signal (car err) (cdr err)))
+    (file-error
+     ;; On filesystems without hard links, reserve the name exclusively.
+     (let ((epa-inhibit t)
+           (inhibit-quit t))
+       (write-region "" nil destination nil 'silent nil 'excl)
+       (condition-case rename-error
+           (rename-file target destination t)
+         (file-error
+          (delete-file destination)
+          (signal (car rename-error) (cdr rename-error))))))))
+
+(defun org-capture-dock--save-note (text encrypt)
+  (let* ((newline (string-search "\n" text))
+         (title (string-trim (substring text 0 newline)))
+         (body (if newline (substring text (1+ newline)) ""))
+         (slug (string-trim (replace-regexp-in-string
+                             "[^[:alnum:]]+" "-" (truncate-string-to-width title 48))
+                            "-" "-"))
+         (time (current-time))
+         (stem (concat (format-time-string "%Y%m%d-%H%M%S--" time)
+                       (if (string-empty-p slug) "note" slug)))
+         (extension (if encrypt ".org.gpg" ".org"))
+         (directory (expand-file-name org-capture-dock-note-directory org-directory)))
+    (when (string-empty-p title) (user-error "Enter a note title on the first line"))
+    (when encrypt
+      (require 'epa-file)
+      (unless (and (not epa-inhibit)
+                   (eq (find-file-name-handler (expand-file-name (concat stem extension) directory)
+                                               'write-region)
+                       'epa-file-handler))
+        (user-error "Enable the EasyPG file handler to encrypt this note")))
+    (make-directory directory t)
+    (let* ((stage (make-temp-file (expand-file-name ".capture-" directory) t))
+           (target (expand-file-name (concat "note" extension) stage))
+           (auto-save-default nil)
+           (make-backup-files nil)
+           (org-bookmark-names-plist nil)
+           (org-capture-last-stored-marker (make-marker))
+           ;; Org uses kill-region when cancelling a capture.
+           (kill-ring nil)
+           (kill-ring-yank-pointer nil)
+           (interprogram-cut-function nil))
+      (unwind-protect
+          (progn
+            (with-current-buffer (find-file-noselect target)
+              (auto-save-mode -1)
+              (when encrypt
+                ;; Write through EasyPG even when file-precious-flag would
+                ;; otherwise substitute a temporary name without .gpg.
+                (setq-local write-contents-functions
+                            (list (lambda ()
+                                    (epa-file-write-region nil nil target nil t)
+                                    t)))))
+            (org-capture-dock--capture
+             (concat "#+title: " title "\n#+date: "
+                     (format-time-string "[%Y-%m-%d %a %H:%M]" time) "\n\n" body)
+             nil (list "n" "Dock note" 'plain (list 'file target) "%i"))
+            (let ((counter 1) published)
+              (while (not published)
+                (let ((name (concat stem (if (= counter 1) "" (format "-%d" counter))
+                                    extension)))
+                  (condition-case nil
+                      (progn (org-capture-dock--publish-note target (expand-file-name name directory))
+                             (setq published t))
+                    (file-already-exists (cl-incf counter)))))))
+        (when-let* ((buffer (get-file-buffer target)))
+          (with-current-buffer buffer (set-buffer-modified-p nil))
+          (kill-buffer buffer))
+        (delete-directory stage t)))))
+
 (defun org-capture-dock-submit-scheduled ()
   "Choose a scheduled date and save the input through Org capture."
   (interactive)
@@ -347,31 +529,34 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
     (user-error "Use this command in the Org capture dock"))
   (when org-capture-dock--submitting
     (user-error "Org capture is already running"))
-  (let* ((dock (and (eq (selected-frame) org-capture-dock--frame)
+  (let* ((note (eq org-capture-dock--kind 'note))
+         (encrypt org-capture-dock--encrypt)
+         (dock (and (eq (selected-frame) org-capture-dock--frame)
                     org-capture-dock--frame))
          (host (and dock (window-frame (minibuffer-window dock))))
-         (text (buffer-substring-no-properties (point-min) (point-max)))
-         (org-capture-dock--submitting t))
+         (text (buffer-substring-no-properties (point-min) (point-max))))
     (condition-case err
         (progn
-          (when (or (string-blank-p text) (string-match-p "[\r\n]" text))
+          (when (and (not note) (or (string-blank-p text) (string-match-p "[\r\n]" text)))
             (user-error "Enter one line of task text"))
-          (unwind-protect
-              (let ((date (when schedule (org-capture-dock--read-date))))
-                (if host
-                    (with-selected-frame host
-                      (org-capture-dock--capture text date))
-                  (save-current-buffer (org-capture-dock--capture text date))))
-            (when (and (frame-live-p dock) (eq (window-system dock) 'w32))
-              (select-frame-set-input-focus dock)))
+          (let ((org-capture-dock--submitting t))
+            (unwind-protect
+                (let ((date (when (and schedule (not note)) (org-capture-dock--read-date))))
+                  (with-selected-frame (or host (selected-frame))
+                    (if note (org-capture-dock--save-note text encrypt)
+                      (org-capture-dock--capture text date))))
+              (when (and (frame-live-p dock) (eq (window-system dock) 'w32))
+                (select-frame-set-input-focus dock))))
           (erase-buffer)
-          (org-capture-dock--status "Saved · Task › " 'success))
+          (if note
+              (org-capture-dock--select-kind 'todo "Saved" 'success)
+            (org-capture-dock--status "Saved" 'success)))
       (quit
-       (org-capture-dock--status "Cancelled · Task › " 'warning)
+       (org-capture-dock--status "Cancelled" 'warning)
        (signal (car err) (cdr err)))
       (error
        (let ((detail (error-message-string err)))
-         (org-capture-dock--status "Failed · Task › " 'error detail)
+         (org-capture-dock--status "Failed" 'error detail)
          (user-error "%s" detail))))))
 
 (defun org-capture-dock--workarea (frame)
@@ -448,7 +633,8 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                      (minibuffer . ,(minibuffer-window origin))
                      (font . ,(frame-parameter origin 'font))
                      (width . ,org-capture-dock-width)
-                     (height . 1)
+                     (height . ,(with-current-buffer org-capture-dock--buffer
+                                  (if (eq org-capture-dock--kind 'note) 7 1)))
                      (min-height . 1)
                      (internal-border-width . 4)
                      (menu-bar-lines . 0)

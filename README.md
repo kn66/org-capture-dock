@@ -1,6 +1,6 @@
 # org-capture-dock
 
-Keep a one-line Org capture field at the edge of your screen so you can record a task as soon as it comes up. Saving clears the field for the next task. If saving fails, your draft stays in the field.
+Keep an Org capture field at the edge of your screen for tasks and notes. Saving clears the current draft. If saving fails, your draft stays in the field.
 
 ## Install and configure
 
@@ -101,11 +101,22 @@ If you use an input method editor (IME), commit the composition before using a c
 | `org-capture-dock-toggle` | Toggle the field's visibility |
 | `org-capture-dock-focus` | Focus the field, opening it if needed |
 
+## Capture and find a note
+
+Click **Note** to open the multiline field and **TODO** to return to tasks. You can also switch with **C-c C-m**. Write a title on the first line and the note on the following lines. Press **Enter** to add a line. Click **Save** or press **C-c C-c** to save. After saving a note, the dock returns to **TODO** and restores any task draft. Each mode keeps its own draft when you switch manually.
+
+The dock saves each note through Org capture in a separate file. By default it creates `notes/` inside `org-directory`. For example, a note titled `GitLab deployment` might be saved as `~/org/notes/20261210-143205--GitLab-deployment.org`. The file records the full title and creation time.
+
+For a note containing a password, select **Encrypt** before saving. **C-c C-e** also toggles encryption in Note mode. Emacs uses its built-in EasyPG integration with GnuPG to save the note as `.org.gpg`. Use a title you can search for, such as the service name, and put account details in the encrypted body. The filename stays visible. If encryption fails or you cancel it, the draft stays in the dock.
+
+To find a note by title, run `M-x find-name-dired` in the notes directory and enter a pattern such as `*GitLab*`. To search the contents of ordinary notes, run `M-x rgrep` there with `*.org` as the file pattern. Open an encrypted note in Emacs and use **C-s** after decrypting it.
+
 ## Customize
 
 | Option | Description |
 | --- | --- |
 | `org-capture-dock-template-key` | Org capture template key |
+| `org-capture-dock-note-directory` | Directory for note files. Relative paths start in `org-directory`. The default is `notes` |
 | `org-capture-dock-width` | Base width in character columns. On backends with automatic resizing, the available space limits growth. On other backends, this is the requested fixed width |
 | `org-capture-dock-display-style` | `auto` or `overlay`. Both use an overlay in the current implementation |
 | `org-capture-dock-movable` | Defaults to `t` to request a title bar and keep the dock where you drag it. Set to `nil` for a borderless dock that returns to its configured corner when Emacs manages placement. Reopen the dock to apply. On Wayland, the compositor controls window decorations and movement |
