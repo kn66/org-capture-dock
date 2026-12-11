@@ -291,7 +291,8 @@ still report the old position."
            (when label (propertize (concat " · " label) 'face face 'help-echo help)))))
     (setq-local header-line-format (when note controls))
     (overlay-put org-capture-dock--prompt 'before-string
-                 (unless note
+                 (if note
+                     (propertize "Title: " 'face 'org-capture-dock-prompt)
                    (concat controls (propertize " › " 'face 'org-capture-dock-prompt))))
     (force-mode-line-update))
   (org-capture-dock--fit-width nil lines))
