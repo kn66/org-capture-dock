@@ -1,0 +1,8 @@
+# Emacs compiled files
+*.elc
+*.eln
+
+# Emacs backups, auto-saves and lock files
+*~
+\#*#
+.#*
