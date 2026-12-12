@@ -12,9 +12,14 @@ Most of my tasks fit on one line and need a date. So I built a dock I could leav
 
 ## Quick start
 
-Requires graphical Emacs 29.1 or later and Org 9.6 or later.
+Requires graphical Emacs 29.1 or later and Org 9.6 or later. The installation step uses Git.
 
-1. Run `M-x package-install-file` and select `org-capture-dock.el`.
+1. Run `M-x package-vc-install RET` and enter the repository URL:
+
+   ```text
+   https://github.com/kn66/org-capture-dock.git
+   ```
+
 2. Replace `~/org/inbox.org` with a file in `org-agenda-files`. If you already use `d`, choose an unused key in both places. Add the following to your Emacs configuration and evaluate it.
 
    ```elisp
