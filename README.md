@@ -20,9 +20,16 @@ Requires graphical Emacs 29.1 or later and Org 9.6 or later. The installation st
    https://github.com/kn66/org-capture-dock.git
    ```
 
-2. Replace `~/org/inbox.org` with a file in `org-agenda-files`. If you already use `d`, choose an unused key in both places. Add the following to your Emacs configuration and evaluate it.
+2. Choose a file for your tasks. This example uses `~/org/inbox.org`. Create the directory and file if needed, or replace both paths below with your own. If you already use `d`, choose an unused key in both places.
+
+   The capture template tells `org-capture` where to save tasks. The first block tells `org-agenda` to read that same file. Skip it if your agenda already includes the file or its directory. If you keep your agenda file list in a separate text file, add the path there instead.
+
+   Add the following to your Emacs configuration and evaluate it.
 
    ```elisp
+   (with-eval-after-load 'org
+     (add-to-list 'org-agenda-files "~/org/inbox.org"))
+
    (with-eval-after-load 'org-capture
      (add-to-list 'org-capture-templates
                   '("d" "Dock task" entry
@@ -39,6 +46,8 @@ Requires graphical Emacs 29.1 or later and Org 9.6 or later. The installation st
 1. In **TODO** mode, type a task on one line, such as `Send the invoice`.
 2. Press **Enter** to open the date picker. Choose a date or keep today's date.
 3. Press **Enter** to save. The dock clears the input and Org adds a `TODO` entry with a `SCHEDULED` date to your file.
+
+To check the setup, schedule a task for today and run `M-x org-agenda RET a`. If the agenda is already open, press `g` there to refresh it.
 
 To save without a date, press **Shift+Enter** instead of opening the date picker.
 
