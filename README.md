@@ -48,6 +48,15 @@ Click **Note** or press `C-c C-m`. Type the title on the first line. Press **Ent
 
 The dock saves each note as a separate file and switches back to **TODO**. By default, notes go in the `notes/` subdirectory of `org-directory`.
 
+### Encrypt a note
+
+You can save sensitive information, such as passwords and recovery codes, in encrypted notes.
+
+Before saving, make sure **Encrypt** is checked. Click **Encrypt** or press `C-c C-e` to toggle it. When enabled, the dock uses GnuPG to encrypt the note and saves it as an `.org.gpg` file.
+
+> [!WARNING]
+> The filename is derived from the note title and remains visible. Keep sensitive information in the body.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
