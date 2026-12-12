@@ -2,9 +2,7 @@
 
 Schedule Org tasks and save notes from a small Emacs window that stays at the edge of your screen.
 
-![Schedule a task for tomorrow and see it in inbox.org.](assets/org-capture-dock-demo.gif)
-
-[Watch the full demo](assets/org-capture-dock-demo.mp4)
+![Scheduling a task and saving a note with org-capture-dock.](assets/org-capture-dock-demo.gif)
 
 ## Why I built it
 
