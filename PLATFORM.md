@@ -1,5 +1,83 @@
 # Display behavior and platform notes
 
+## Desktop setup
+
+The dock uses a regular Emacs window and leaves the desktop work area unchanged. Your desktop controls whether it stays above other windows and follows you across workspaces.
+
+On Windows, macOS, X11, and Hyprland, the dock grows toward the middle of the monitor. The edge nearest the side where you placed it stays fixed while you type or delete text. The input scrolls horizontally when the dock reaches its width limit. On other Wayland compositors, the dock uses a fixed width and scrolls horizontally.
+
+### Hyprland
+
+Add this rule to your Lua configuration and reload Hyprland. If the dock is already open, stop it. Run `M-x org-capture-dock-start` to open it with the new rule.
+
+```lua
+hl.window_rule({
+  match = { initial_title = "^org-capture-dock$" },
+  float = true,
+  pin = true,
+  no_initial_focus = true,
+  no_anim = true,
+  border_size = 1,
+  move = { 16, "monitor_h-window_h-16" },
+})
+```
+
+This opens the field in the bottom-left corner, where it grows to the right. If you move it to the right half of the output, it grows to the left. Adjust the offsets in logical pixels to clear existing panels. To choose an output, add a rule entry such as `monitor = "eDP-1"`. For older Hyprland releases, use the syntax documented for your version. Pinning applies to ordinary workspaces on the same output. Floating and full-screen windows can cover the dock. [Hyprland window rules](https://wiki.hypr.land/configuring/core/rules/window-rules/)
+
+With native Wayland Emacs, the dock uses Hyprland's Lua dispatchers through `hyprctl` to resize the floating frame. If you copied an older version of this rule, remove its `size` entry and recreate the dock.
+
+If tiling leaves the calendar too narrow, float the calendar opened by the dock with this rule.
+
+```lua
+hl.window_rule({
+  match = { initial_title = "^Org Capture Dock Calendar$" },
+  float = true,
+  center = true,
+})
+```
+
+### Windows 10 and 11
+
+Run `M-x org-capture-dock-start` in native graphical Emacs. The dock requests always-on-top placement. To keep it visible across virtual desktops, open Task View with **Win+Tab**, right-click the dock window, and select **Show this window on all desktops**. Pin it again after stopping and restarting the dock.
+
+### Sway and i3
+
+These rules float the dock and keep it visible across workspaces on the same output. Adjust the top and left offsets to clear any panels.
+
+```text
+for_window [title="^org-capture-dock$"] floating enable, border pixel 1, sticky enable, move position 16 36
+no_focus [title="^org-capture-dock$"]
+for_window [title="^Org Capture Dock Calendar$"] floating enable
+```
+
+Use Wayland Emacs with Sway and X11 Emacs with i3. If Sway declines a focus request from Emacs, click the field or use Sway's `[title="^org-capture-dock$"] focus` command. If the i3 rule conflicts with the Emacs position settings, remove `move position` from the rule.
+
+### macOS
+
+Run `M-x org-capture-dock-start` in the NS build of graphical Emacs. The dock uses the selected monitor's work area and requests a window level above ordinary windows. To show it across Spaces, Control-click the Emacs icon in the macOS Dock and choose **Options → Assign To → All Desktops**. This setting applies to all Emacs windows. Full-screen Spaces and Stage Manager are untested.
+
+### X11
+
+Use graphical Emacs where `(window-system)` returns `x`. The dock places the frame at the edge of the monitor's work area. It requests above-window stacking and visibility on every desktop when the window manager advertises `_NET_WM_STATE_ABOVE` and `_NET_WM_DESKTOP`, respectively. With a tiling window manager, add a floating rule. Under XWayland, the compositor decides which requests to honor.
+
+### Other Wayland compositors
+
+Use graphical Emacs with the PGTK backend. Configure edge placement, floating, initial focus, and the target output through your compositor. Match the window titles `org-capture-dock` for the field and `Org Capture Dock Calendar` for the calendar.
+
+On GNOME and COSMIC, you may need to position the dock manually. In KWin, use Window Rules to set the position, screen, virtual desktops, and stacking. In niri, use `open-floating`, `open-focused`, `open-on-output`, and `default-floating-position`. A regular niri window belongs to a single workspace.
+
+### Test on your desktop
+
+1. Create a capture template that writes to a temporary file. With another application open, start the dock and check its placement and whether opening it steals focus. Focus the dock explicitly, then stop and restart it.
+2. Switch ordinary workspaces and check how the dock stacks against floating and full-screen windows. The dock can be covered by full-screen or lock-screen windows.
+3. Place a second monitor to the left or above your primary monitor and change the target monitor. Check placement after changing resolution or scale and after waking from sleep. If the display layout changes, restart the dock to refresh the work area.
+4. Commit text using a Japanese IME. Press **Enter**, select a date, then cancel with **C-g** and confirm your draft remains. Select and confirm a date again. Check that Org saves `SCHEDULED` and clears the field. Repeat with **Shift+Enter**.
+5. Quit Emacs with the dock open and confirm the window disappears. To check resource use, sample the same idle Emacs process before and after showing the dock.
+
+Openbox and Xvfb tests covered edge placement, focus on startup, above-window stacking, workspace switching, capture, stopping the dock, and cleanup on Emacs exit. One four-second idle sample per state recorded 0 ms of Emacs CPU time before opening the dock and 10 ms after opening it. Resident memory increased by 2,400 KiB. The samples cover the Emacs process only.
+
+Headless Sway tests covered focus on startup, workspace switching on one output, a scale change on a second output, full-screen application geometry, capture and cancellation through the calendar, and stopping and exiting. Nested Hyprland tests covered placement, workspace switching, and scheduled and unscheduled capture. Physical monitor hot-plugging, sleep and wake, and Japanese IME input remain untested.
+
 ## Related tools and package name
 
 `org-capture-pop-frame` opens an Emacs frame for an individual capture. Yequake shows and hides dedicated Emacs frames. Org Protocol passes text from external applications to Org capture. `org-capture-dock` keeps its input field open between captures while Org expands templates and saves entries. [org-capture-pop-frame](https://github.com/tumashu/org-capture-pop-frame) · [Yequake](https://github.com/alphapapa/yequake) · [Org Protocol](https://orgmode.org/manual/The-capture-protocol.html)
@@ -20,7 +98,7 @@ A separate graphical Emacs frame reuses Emacs buffers, themes, fonts, and input 
 
 ## Desktop-specific behavior
 
-These are capabilities described by the desktop documentation. See the README for package support, tested configurations, and setup instructions. [Platform support](README.md#platform-support)
+The table lists capabilities documented by each desktop. See [Platform support](README.md#platform-support) for current testing.
 
 | Environment | Persistent display options |
 | --- | --- |
