@@ -1,15 +1,36 @@
 ;;; org-capture-dock.el --- Keep an Org capture input at the screen edge -*- lexical-binding: t; -*-
 
+;; Author: kn66
+;; Assisted-by: Codex:GPT-6
+;; Maintainer: kn66
+;; URL: https://github.com/kn66/org-capture-dock
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1") (org "9.6"))
 ;; Keywords: outlines, convenience
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+;;
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+;;
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 ;;; Commentary:
 
-;; Start with M-x org-capture-dock-start from a graphical Emacs frame.
-;; Set org-capture-dock-template-key to an Org capture template with %i.
-;; See README.md for the Hyprland window rule and Windows desktop setup.
+;; Schedule tasks and save standalone notes from a small graphical frame.
+;; Set `org-capture-dock-template-key' to the key of an Org entry template
+;; containing %i, then run M-x org-capture-dock-start.  Press RET to pick
+;; a date or S-RET to save without scheduling.  Use C-c C-m to switch
+;; between task and note drafts and C-c C-c to save a note.
+;;
+;; See the project README for a sample template and desktop setup.
 
 ;;; Code:
 
@@ -112,12 +133,15 @@ still report the old position."
             (list edge anchor workarea (cons target-left top) position target-width)))))
 
 (defun org-capture-dock--wanted-body-width (window limit)
+  "Return the desired pixel width of WINDOW, measuring text up to LIMIT."
   (let* ((char-width (frame-char-width (window-frame window)))
          (text-width (car (window-text-pixel-size window nil nil limit))))
     (* char-width (max org-capture-dock-width
                        (1+ (ceiling text-width char-width))))))
 
 (defun org-capture-dock--resized-top (top height target-height workarea)
+  "Return the new top edge within WORKAREA for a change to TARGET-HEIGHT.
+TOP and HEIGHT describe the original frame in pixels."
   (pcase-let ((`(,_ ,area-top ,_ ,area-height) workarea))
     (let ((bottom (if org-capture-dock-movable
                       (> (+ (* 2 (- top area-top)) height) area-height)
@@ -126,6 +150,8 @@ still report the old position."
                          (if bottom (+ top height (- target-height)) top))))))
 
 (defun org-capture-dock--resize-native (frame window &optional lines)
+  "Fit FRAME to the text in WINDOW using native frame operations.
+If LINES is non-nil, also request that many lines of height."
   (let* ((fixed-workarea (frame-parameter frame 'org-capture-dock-workarea))
          (monitor (frame-monitor-attributes frame))
          (workarea (or fixed-workarea (alist-get 'workarea monitor)
@@ -169,6 +195,7 @@ still report the old position."
               (modify-frame-parameters frame parameters))))))))
 
 (defun org-capture-dock--hyprland-json (hyprctl &rest arguments)
+  "Return parsed JSON from HYPRCTL with ARGUMENTS, or nil on failure."
   (with-temp-buffer
     (let ((default-directory "/"))
       (condition-case nil
@@ -178,6 +205,7 @@ still report the old position."
         ((file-error json-parse-error) nil)))))
 
 (defun org-capture-dock--hyprland-workarea (monitor)
+  "Return the usable rectangle of Hyprland MONITOR in logical pixels."
   (when-let* ((scale (alist-get 'scale monitor))
               ((and (numberp scale) (> scale 0))))
     (pcase-let* ((`(,left ,top ,right ,bottom) (alist-get 'reserved monitor))
@@ -190,6 +218,8 @@ still report the old position."
             (- (floor height scale) top bottom)))))
 
 (defun org-capture-dock--resize-hyprland (frame window &optional lines)
+  "Ask Hyprland to fit FRAME to WINDOW and optional height LINES.
+Return non-nil on success."
   (when-let*
       ((hyprctl (executable-find "hyprctl"))
        (client (seq-find
@@ -250,6 +280,7 @@ still report the old position."
         t))))
 
 (defun org-capture-dock--fit-width (&optional frame lines)
+  "Fit the dock FRAME to its contents, optionally setting its height to LINES."
   (let* ((frame (or frame org-capture-dock--frame))
          (window (and (frame-live-p frame) (frame-root-window frame))))
     (when (and window (eq (window-buffer window) (current-buffer)))
@@ -261,6 +292,8 @@ still report the old position."
         (_ (when lines (set-frame-height frame lines)))))))
 
 (defun org-capture-dock--button (label command help &optional active)
+  "Return LABEL as a button that runs COMMAND and displays HELP on hover.
+If ACTIVE is non-nil, highlight the button as selected."
   (let ((map (make-sparse-keymap))
         (click (lambda (event)
                  (interactive "e")
@@ -272,6 +305,8 @@ still report the old position."
                 'face (if active 'bold 'link))))
 
 (defun org-capture-dock--status (&optional label face help lines)
+  "Refresh dock controls and optionally show LABEL in FACE with tooltip HELP.
+When LINES is non-nil, request that many lines of height."
   (let* ((note (eq org-capture-dock--kind 'note))
          (controls
           (concat
@@ -298,6 +333,7 @@ still report the old position."
   (org-capture-dock--fit-width nil lines))
 
 (defun org-capture-dock--select-kind (kind &optional label face)
+  "Switch to the draft for KIND and display optional LABEL in FACE."
   (unless (eq kind org-capture-dock--kind)
     (when org-capture-dock--submitting (user-error "Capture is in progress"))
     (let ((draft (buffer-substring-no-properties (point-min) (point-max)))
@@ -356,6 +392,8 @@ still report the old position."
   (org-capture-dock--status))
 
 (defun org-capture-dock--capture (text date &optional template)
+  "Capture TEXT using TEMPLATE or the configured template.
+If DATE is non-nil, schedule the entry for that date."
   (let* ((entry (copy-tree
                  (or template (org-capture-select-template org-capture-dock-template-key))))
          (token (format "ORG-CAPTURE-DOCK-%s"
@@ -369,7 +407,7 @@ still report the old position."
     (unless (and (consp entry) (nth 2 entry))
       (user-error "Choose an Org capture template key, not a group"))
     (when (and date (not (eq (nth 2 entry) 'entry)))
-      (user-error "Scheduling requires an Org entry template. Use Shift+Enter to capture without a date"))
+      (user-error "Scheduling requires an Org entry template.  Use Shift+Enter to capture without a date"))
     (when (plist-get (nthcdr 5 entry) :no-save)
       (user-error "The dock template must save its target"))
     (setcdr (nthcdr 4 entry)
@@ -414,6 +452,7 @@ still report the old position."
 (declare-function epa-file-write-region "epa-file")
 
 (defun org-capture-dock--publish-note (target destination)
+  "Publish the temporary file TARGET without overwriting an existing DESTINATION."
   (condition-case err
       (add-name-to-file target destination)
     (file-already-exists (signal (car err) (cdr err)))
@@ -429,6 +468,7 @@ still report the old position."
           (signal (car rename-error) (cdr rename-error))))))))
 
 (defun org-capture-dock--save-note (text encrypt)
+  "Save TEXT as a standalone note, encrypting it when ENCRYPT is non-nil."
   (let* ((newline (string-search "\n" text))
          (title (string-trim (substring text 0 newline)))
          (body (if newline (substring text (1+ newline)) ""))
@@ -493,6 +533,7 @@ still report the old position."
   (org-capture-dock-submit t))
 
 (defun org-capture-dock--read-date ()
+  "Prompt for a scheduled date using the Org date picker."
   (let* ((dock (selected-frame))
          (gui (display-graphic-p dock))
          (windows (eq (window-system dock) 'w32))
@@ -561,6 +602,7 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
          (user-error "%s" detail))))))
 
 (defun org-capture-dock--workarea (frame)
+  "Return the work area for the configured monitor or that of FRAME."
   (let ((monitor
          (if org-capture-dock-monitor
              (or (seq-find (lambda (attributes)
@@ -572,6 +614,7 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
     (or (alist-get 'workarea monitor) (alist-get 'geometry monitor))))
 
 (defun org-capture-dock--place (frame workarea)
+  "Position FRAME in the configured corner of WORKAREA."
   (pcase-let ((`(,x ,y ,width ,height) workarea))
     (let* ((right (memq org-capture-dock-position '(top-right bottom-right)))
            (bottom (memq org-capture-dock-position '(bottom-left bottom-right)))
@@ -586,6 +629,7 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                                `((left . (+ ,left)) (top . (+ ,top)))))))
 
 (defun org-capture-dock--place-after-resize (window)
+  "Adjust horizontal scrolling and frame placement after WINDOW changes size."
   (let* ((frame (window-frame window))
          (workarea (frame-parameter frame 'org-capture-dock-workarea))
          (body-width (window-body-width window t)))
