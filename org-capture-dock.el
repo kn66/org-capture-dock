@@ -96,6 +96,7 @@ compositor-managed, select the monitor in the compositor's window rule."
 (defvar-local org-capture-dock--kind 'todo)
 (defvar-local org-capture-dock--other-draft "")
 (defvar-local org-capture-dock--encrypt nil)
+(defvar-local org-capture-dock--resize-timer nil)
 (defvar org-capture-dock--submitting nil)
 
 (defun org-capture-dock--resize-plan (rect workarea requested-width state
@@ -291,6 +292,30 @@ Return non-nil on success."
         ('native (org-capture-dock--resize-native frame window lines))
         (_ (when lines (set-frame-height frame lines)))))))
 
+(defun org-capture-dock--flush-resize (buffer frame)
+  "Fit FRAME to the latest contents of BUFFER if its width needs to change."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq org-capture-dock--resize-timer nil)
+      (when-let* (((eq frame org-capture-dock--frame))
+                  ((frame-live-p frame))
+                  (window (frame-root-window frame))
+                  ((eq (window-buffer window) buffer))
+                  (width (window-body-width window t)))
+        (unless (= width (org-capture-dock--wanted-body-width window (1+ width)))
+          (org-capture-dock--fit-width frame))))))
+
+(defun org-capture-dock--after-change (&rest _)
+  "Group edits on Hyprland so typing does not wait for hyprctl."
+  (let ((frame org-capture-dock--frame))
+    (when (frame-live-p frame)
+      (if (eq (frame-parameter frame 'org-capture-dock-resize-backend) 'hyprland)
+          (unless org-capture-dock--resize-timer
+            (setq org-capture-dock--resize-timer
+                  (run-at-time 0.05 nil #'org-capture-dock--flush-resize
+                               (current-buffer) frame)))
+        (org-capture-dock--fit-width frame)))))
+
 (defun org-capture-dock--button (label command help &optional active)
   "Return LABEL as a button that runs COMMAND and displays HELP on hover.
 If ACTIVE is non-nil, highlight the button as selected."
@@ -387,8 +412,7 @@ When LINES is non-nil, request that many lines of height."
               show-trailing-whitespace nil)
   (auto-save-mode -1)
   (setq org-capture-dock--prompt (make-overlay (point-min) (point-min)))
-  (add-hook 'after-change-functions (lambda (&rest _) (org-capture-dock--fit-width))
-            nil t)
+  (add-hook 'after-change-functions #'org-capture-dock--after-change nil t)
   (org-capture-dock--status))
 
 (defun org-capture-dock--capture (text date &optional template)
