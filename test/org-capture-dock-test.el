@@ -106,6 +106,34 @@
     (should (equal (org-capture-dock-test--contents inbox) "* TODO 資料を送る\n"))
     (should (equal (buffer-string) ""))))
 
+(ert-deftest org-capture-dock-after-finalize-error-keeps-saved-task ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let* (notified
+           (org-capture-after-finalize-hook
+            (list (lambda ()
+                    (setq notified t)
+                    (error "Notification failed")))))
+      (org-capture-dock-submit)
+      (should notified))
+    (should (equal (buffer-string) ""))
+    (should-error (org-capture-dock-submit) :type 'user-error)
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-keeps-edits-during-date-selection ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call")
+    (let ((dock (current-buffer))
+          (org-read-date-popup-calendar nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _)
+                   (with-current-buffer dock (insert " tomorrow"))
+                   "2030-03-05")))
+        (org-capture-dock-submit-scheduled)))
+    (should (equal (buffer-string) "Call tomorrow"))
+    (should (equal (org-capture-dock-test--contents inbox)
+                   "* TODO Call\nSCHEDULED: <2030-03-05 Tue>\n"))))
+
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")
