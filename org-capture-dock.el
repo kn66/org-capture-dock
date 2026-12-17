@@ -486,6 +486,7 @@ When LINES is non-nil, request that many lines of height."
               header-line-format nil
               truncate-lines t
               hscroll-margin 0
+              hscroll-step 1
               display-line-numbers nil
               show-trailing-whitespace nil)
   (auto-save-mode -1)
