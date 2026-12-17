@@ -19,6 +19,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'epa-file)
 (require 'org-capture-dock)
 
 (defmacro org-capture-dock-test--with-inbox (&rest body)
@@ -243,9 +244,44 @@
       (should (equal (buffer-string) "GitLab\n1. Check status"))
       (should (equal (org-capture-dock-test--contents inbox) "")))))
 
+(ert-deftest org-capture-dock-encrypted-note-round-trip ()
+  (skip-unless (and (executable-find "gpg") (executable-find "gpgconf")))
+  (org-capture-dock-test--with-inbox
+    (let* ((process-environment (copy-sequence process-environment))
+           (home (make-temp-file "dock-gpg-" t))
+           (org-capture-dock-note-directory (expand-file-name "notes" home))
+           (epg-gpg-home-directory home)
+           (epa-file-encrypt-to nil)
+           (epg-pinentry-mode 'loopback)
+           (epa-file-select-keys 'never)
+           (body "Dummy secret token\nKeep %? and %^{value} literally"))
+      (unwind-protect
+          (cl-letf (((symbol-function 'epa-file-passphrase-callback-function)
+                     (lambda (&rest _) (copy-sequence "test passphrase"))))
+            (setenv "GNUPGHOME" home)
+            (insert "Pending task")
+            (call-interactively (key-binding (kbd "C-c C-m")))
+            (call-interactively (key-binding (kbd "C-c C-e")))
+            (insert "Private note\n" body)
+            (call-interactively (key-binding (kbd "C-c C-c")))
+            (should (equal (buffer-string) "Pending task"))
+            (let* ((files (directory-files org-capture-dock-note-directory t
+                                           directory-files-no-dot-files-regexp))
+                   (file (car files)))
+              (should (= (length files) 1))
+              (should (string-suffix-p ".org.gpg" file))
+              (with-temp-buffer
+                (let ((epa-inhibit t))
+                  (insert-file-contents-literally file))
+                (should-not (string-search "Dummy secret token" (buffer-string))))
+              (let ((contents (org-capture-dock-test--contents file)))
+                (should (string-prefix-p "#+title: Private note\n" contents))
+                (should (string-suffix-p (concat "\n\n" body "\n") contents)))))
+        (call-process "gpgconf" nil nil nil "--homedir" home "--kill" "gpg-agent")
+        (delete-directory home t)))))
+
 (ert-deftest org-capture-dock-cancelled-encryption-keeps-draft-without-saving ()
   (org-capture-dock-test--with-inbox
-    (require 'epa-file)
     (let* ((org-capture-dock-note-directory (make-temp-file "org-capture-dock-notes-" t))
            (epa-file-select-keys 'never)
            (draft "GitLab login\nDummy secret"))
