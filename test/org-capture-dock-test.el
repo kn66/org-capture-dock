@@ -21,9 +21,10 @@
 (require 'cl-lib)
 (require 'epa-file)
 (require 'org-capture-dock)
+(defvar epa-file-select-keys)
 
 (defmacro org-capture-dock-test--with-inbox (&rest body)
-  "Run BODY in a dock buffer with a temporary Org file named INBOX."
+  "Run BODY in the TODO dock buffer with a temporary Org file named INBOX."
   (declare (indent 0) (debug t))
   `(let* ((inbox (make-temp-file "org-capture-dock-" nil ".org"))
           (org-capture-dock-template-key "t")
@@ -34,9 +35,15 @@
      (unwind-protect
          (save-window-excursion
            (with-temp-buffer
-             (switch-to-buffer (current-buffer))
-             (org-capture-dock-mode)
-             ,@body))
+             (let* ((todo (current-buffer))
+                    (org-capture-dock--buffer todo)
+                    (org-capture-dock--frame nil))
+               (switch-to-buffer todo)
+               (org-capture-dock-mode)
+               (unwind-protect
+                   (progn ,@body)
+                 (when-let* ((note (buffer-local-value 'org-capture-dock--other-buffer todo)))
+                   (when (buffer-live-p note) (kill-buffer note)))))))
        (when-let* ((buffer (get-file-buffer inbox)))
          (with-current-buffer buffer (set-buffer-modified-p nil))
          (kill-buffer buffer))
@@ -47,6 +54,52 @@
     (insert-file-contents file)
     (buffer-string)))
 
+(ert-deftest org-capture-dock-auto-fill-only-in-notes ()
+  (let ((text-mode-hook '(turn-on-auto-fill))
+        (fill-column 12))
+    (org-capture-dock-test--with-inbox
+      (cl-flet ((type-draft ()
+                  (mapc (lambda (char)
+                          (let ((last-command-event char)) (self-insert-command 1)))
+                        "Buy apples and bread")))
+        (type-draft)
+        (should (equal (buffer-string) "Buy apples and bread"))
+        (org-capture-dock-toggle-kind)
+        (type-draft)
+        (should (string-match-p "\n" (buffer-string)))))))
+
+(ert-deftest org-capture-dock-button-help-follows-local-bindings ()
+  (org-capture-dock-test--with-inbox
+    (org-capture-dock-toggle-kind)
+    (use-local-map (copy-keymap (current-local-map)))
+    (keymap-local-unset "C-c C-m")
+    (keymap-local-set "C-c C-z" #'org-capture-dock-toggle-kind)
+    (let ((help (get-text-property 0 'help-echo header-line-format)))
+      (should (string-match-p "C-c C-z"
+                              (if (functionp help)
+                                  (funcall help (selected-window) header-line-format 0)
+                                help))))))
+
+(ert-deftest org-capture-dock-rejects-switch-outside-dock ()
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert "Unsaved text")
+    (let ((history buffer-undo-list))
+      (should-error (call-interactively #'org-capture-dock-toggle-kind)
+                    :type 'user-error)
+      (should (equal (buffer-string) "Unsaved text"))
+      (should (equal buffer-undo-list history)))))
+
+(ert-deftest org-capture-dock-rejects-note-commands-after-mode-change ()
+  (org-capture-dock-test--with-inbox
+    (org-capture-dock-toggle-kind)
+    (text-mode)
+    (insert "Unsaved note")
+    (dolist (command '(org-capture-dock-return org-capture-dock-toggle-encryption
+                       org-capture-dock-submit org-capture-dock-submit-scheduled))
+      (should-error (call-interactively command) :type 'user-error)
+      (should (equal (buffer-string) "Unsaved note")))))
+
 (ert-deftest org-capture-dock-failed-task-preserves-clipboard ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")
@@ -56,7 +109,7 @@
            (interprogram-cut-function (lambda (text &rest _) (push text clipboard-writes)))
            (org-capture-before-finalize-hook
             (list (lambda () (error "Finalization failed")))))
-      (should-error (org-capture-dock-submit) :type 'user-error)
+      (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t)
       (should-not clipboard-writes)
       (should (equal kill-ring '("Previous" "Older")))
       (should (eq kill-ring-yank-pointer (cdr kill-ring))))))
@@ -108,13 +161,29 @@
       (should (equal (buffer-string) "Call back"))
       (should (equal (org-capture-dock-test--contents inbox) "")))))
 
+(ert-deftest org-capture-dock-retry-after-capture-mode-hook-failure ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox)))
+      (with-current-buffer target
+        (insert "* Existing draft\n"))
+      (insert "Call back")
+      (let ((org-capture-mode-hook (list (lambda () (error "Setup failed")))))
+        (should-error (org-capture-dock-submit)))
+      (should (equal (buffer-string) "Call back"))
+      (should (equal (org-capture-dock-test--contents inbox) ""))
+      (with-current-buffer target
+        (should (equal (buffer-string) "* Existing draft\n")))
+      (org-capture-dock-submit)
+      (should (equal (org-capture-dock-test--contents inbox)
+                     "* Existing draft\n* TODO Call back\n")))))
+
 (ert-deftest org-capture-dock-retry-after-target-failure ()
   (org-capture-dock-test--with-inbox
     (insert "資料を送る")
     (let ((org-capture-templates
            (list (list "t" "Missing section" 'entry
                        (list 'file+regexp inbox "^Missing$") "* TODO %i"))))
-      (should-error (org-capture-dock-submit) :type 'user-error))
+      (should-error (org-capture-dock-submit) :type 'error))
     (should (equal (buffer-string) "資料を送る"))
     (should (equal (org-capture-dock-test--contents inbox) ""))
     (org-capture-dock-submit)
@@ -135,6 +204,51 @@
     (should-error (org-capture-dock-submit) :type 'user-error)
     (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
 
+(ert-deftest org-capture-dock-after-finalize-quit-keeps-saved-task ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let* (notified
+           (org-capture-after-finalize-hook
+            (list (lambda ()
+                    (setq notified t)
+                    (signal 'quit nil)))))
+      (should (condition-case nil
+                  (progn (org-capture-dock-submit) t)
+                (quit nil)))
+      (should notified))
+    (should (equal (buffer-string) ""))
+    (should-error (org-capture-dock-submit) :type 'user-error)
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-before-finalize-quit-keeps-draft ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-capture-before-finalize-hook
+           (list (lambda () (signal 'quit nil)))))
+      (should (eq (condition-case nil
+                      (org-capture-dock-submit)
+                    (quit 'cancelled))
+                  'cancelled)))
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (org-capture-dock-submit)
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-template-after-finalize-error-keeps-saved-task ()
+  (org-capture-dock-test--with-inbox
+    (insert "Send invoice")
+    (let* (notified
+           (org-capture-templates
+            (list (append (car org-capture-templates)
+                          (list :after-finalize
+                                (lambda ()
+                                  (setq notified t)
+                                  (error "Notification failed")))))))
+      (org-capture-dock-submit)
+      (should notified))
+    (should (equal (buffer-string) ""))
+    (should (equal (org-capture-dock-test--contents inbox) "* TODO Send invoice\n"))))
+
 (ert-deftest org-capture-dock-keeps-edits-during-date-selection ()
   (org-capture-dock-test--with-inbox
     (insert "Call")
@@ -154,7 +268,7 @@
     (insert "Call back")
     (let ((org-capture-before-finalize-hook
            (list (lambda () (error "Finalization failed")))))
-      (should-error (org-capture-dock-submit) :type 'user-error))
+      (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t))
     (should (equal (buffer-string) "Call back"))
     (should (equal (org-capture-dock-test--contents inbox) ""))
     (org-capture-dock-submit)
@@ -163,14 +277,15 @@
 (ert-deftest org-capture-dock-retry-after-save-failure ()
   (org-capture-dock-test--with-inbox
     (let ((target (find-file-noselect inbox))
-          (failed-write (lambda () (error "Write refused")))
+          (failed-write (lambda () (signal 'file-error (list "Write refused" inbox))))
           (org-read-date-popup-calendar nil)
           (submit (key-binding (kbd "RET"))))
       (with-current-buffer target
         (add-hook 'write-contents-functions failed-write nil t))
       (insert "Reschedule meeting")
       (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "2030-03-05")))
-        (should-error (call-interactively submit) :type 'user-error)
+        (should (equal (should-error (call-interactively submit) :type 'file-error)
+                       (list 'file-error "Write refused" inbox)))
         (should (equal (buffer-string) "Reschedule meeting"))
         (should (equal (org-capture-dock-test--contents inbox) ""))
         (with-current-buffer target
@@ -188,6 +303,30 @@
       (should (equal (buffer-string) draft)))
     (should (equal (org-capture-dock-test--contents inbox) ""))))
 
+(ert-deftest org-capture-dock-rejects-narrowed-task ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (narrow-to-region 1 5)
+    (should-error (org-capture-dock-submit) :type 'user-error)
+    (widen)
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-capture-dock-test--contents inbox) ""))))
+
+(ert-deftest org-capture-dock-rejects-narrowed-note ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-capture-dock-note-directory (make-temp-file "org-capture-dock-notes-" t)))
+      (unwind-protect
+          (progn
+            (org-capture-dock-toggle-kind)
+            (insert "Meeting\nAgenda")
+            (narrow-to-region (point-min) (line-end-position 0))
+            (should-error (org-capture-dock-submit) :type 'user-error)
+            (widen)
+            (should (equal (buffer-string) "Meeting\nAgenda"))
+            (should-not (directory-files org-capture-dock-note-directory nil
+                                         directory-files-no-dot-files-regexp)))
+        (delete-directory org-capture-dock-note-directory t)))))
+
 (ert-deftest org-capture-dock-keeps-draft-for-unsuitable-templates ()
   (org-capture-dock-test--with-inbox
     (insert "Check logs")
@@ -197,6 +336,43 @@
         (should-error (org-capture-dock-submit) :type 'user-error)
         (should (equal (buffer-string) "Check logs"))))
     (should (equal (org-capture-dock-test--contents inbox) ""))))
+
+(ert-deftest org-capture-dock-switch-preserves-point-and-undo-in-each-draft ()
+  (org-capture-dock-test--with-inbox
+    (buffer-enable-undo)
+    (insert "Call")
+    (undo-boundary)
+    (insert " back")
+    (undo-boundary)
+    (goto-char 3)
+    (org-capture-dock-toggle-kind)
+    (insert "Meeting")
+    (undo-boundary)
+    (insert "\nAgenda")
+    (undo-boundary)
+    (goto-char 5)
+    (org-capture-dock-toggle-kind)
+    (should (= (point) 3))
+    (undo-only 1)
+    (should (equal (buffer-string) "Call"))
+    (org-capture-dock-toggle-kind)
+    (should (= (point) 5))
+    (undo-only 1)
+    (should (equal (buffer-string) "Meeting"))))
+
+(ert-deftest org-capture-dock-switch-preserves-strong-window-dedication ()
+  (org-capture-dock-test--with-inbox
+    (let ((window (selected-window)))
+      (set-window-dedicated-p window t)
+      (unwind-protect
+          (progn
+            (org-capture-dock-toggle-kind)
+            (should-not (eq (window-buffer window) todo))
+            (should (eq (window-dedicated-p window) t))
+            (org-capture-dock-toggle-kind)
+            (should (eq (window-buffer window) todo))
+            (should (eq (window-dedicated-p window) t)))
+        (set-window-dedicated-p window nil)))))
 
 (ert-deftest org-capture-dock-note-keeps-both-drafts-and-saves-literally ()
   (org-capture-dock-test--with-inbox
@@ -235,12 +411,30 @@
             (should (equal (org-capture-dock-test--contents inbox) "* TODO Pending task\n")))
         (delete-directory org-directory t)))))
 
+(ert-deftest org-capture-dock-note-uses-org-timestamp-format ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-capture-dock-note-directory (make-temp-file "dock-notes-" t))
+          (org-timestamp-formats '("<%Y-%m-%d>" . "<%Y-%m-%d %H:%M:%S>")))
+      (unwind-protect
+          (progn
+            (org-capture-dock-toggle-kind)
+            (insert "Meeting")
+            (org-capture-dock-submit)
+            (let ((file (car (directory-files org-capture-dock-note-directory t
+                                              "Meeting\\.org\\'"))))
+              (should (string-match-p
+                       (rx line-start "#+date: [" (= 4 digit) "-" (= 2 digit) "-"
+                           (= 2 digit) " " (= 2 digit) ":" (= 2 digit) ":" (= 2 digit)
+                           "]" line-end)
+                       (org-capture-dock-test--contents file)))))
+        (delete-directory org-capture-dock-note-directory t)))))
+
 (ert-deftest org-capture-dock-note-save-failure-keeps-draft ()
   (org-capture-dock-test--with-inbox
     (let ((org-capture-dock-note-directory inbox))
       (call-interactively (key-binding (kbd "C-c C-m")))
       (insert "GitLab\n1. Check status")
-      (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'user-error)
+      (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'file-error)
       (should (equal (buffer-string) "GitLab\n1. Check status"))
       (should (equal (org-capture-dock-test--contents inbox) "")))))
 
@@ -290,6 +484,10 @@
             (call-interactively (key-binding (kbd "C-c C-m")))
             (call-interactively (key-binding (kbd "C-c C-e")))
             (insert draft)
+            (org-capture-dock-mode)
+            (org-capture-dock-toggle-kind)
+            (should (eq (current-buffer) todo))
+            (org-capture-dock-toggle-kind)
             (cl-letf (((symbol-function 'epg-encrypt-string)
                        (lambda (&rest _) (signal 'quit nil))))
               (should (eq (condition-case nil
@@ -300,6 +498,35 @@
             (should-not (directory-files org-capture-dock-note-directory nil
                                          directory-files-no-dot-files-regexp)))
         (delete-directory org-capture-dock-note-directory t)))))
+
+(ert-deftest org-capture-dock-resizes-once-after-input-only-when-needed ()
+  (org-capture-dock-test--with-inbox
+    (delete-other-windows)
+    (let* ((org-capture-dock--frame (selected-frame))
+           (org-capture-dock--resize-timer nil)
+           (org-capture-dock-width (window-body-width))
+           (backend 'org-capture-dock-resize-backend)
+           (previous (frame-parameter nil backend))
+           (requests 0))
+      (unwind-protect
+          (cl-letf (((symbol-function 'org-capture-dock--resize-hyprland)
+                     (lambda (&rest _) (cl-incf requests))))
+            (set-frame-parameter nil backend 'hyprland)
+            (insert "a")
+            (timer-event-handler org-capture-dock--resize-timer)
+            (should (zerop requests))
+            (insert (make-string (+ 10 org-capture-dock-width) ?x))
+            (insert "y")
+            (insert "z")
+            (should (zerop requests))
+            (timer-event-handler org-capture-dock--resize-timer)
+            (should (= requests 1))
+            (insert "!")
+            (org-capture-dock-toggle-kind)
+            (should (= requests 2))
+            (should-not org-capture-dock--resize-timer))
+        (org-capture-dock--cancel-resize)
+        (set-frame-parameter nil backend previous)))))
 
 (ert-deftest org-capture-dock-places-at-monitor-workarea-corners ()
   (let ((org-capture-dock-margin 8)

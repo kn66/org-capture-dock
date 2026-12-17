@@ -72,7 +72,7 @@ Before saving, make sure **Encrypt** is checked. Click **Encrypt** or press `C-c
 | --- | --- |
 | **Enter** | Open the date picker in **TODO** or insert a newline in **Note** |
 | **Shift+Enter** or `C-c C-c` | Save an unscheduled task or a note |
-| `C-c C-m` | Switch modes and keep both drafts |
+| `C-c C-m` | Switch drafts and keep each draft’s cursor position and undo history |
 | `C-g` | Cancel the date picker and keep the draft |
 | `C-c C-e` | Toggle note encryption with GnuPG. The filename stays visible |
 | `C-c C-q` | Close the dock |
