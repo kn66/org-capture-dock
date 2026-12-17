@@ -436,8 +436,18 @@ If DATE is non-nil, schedule the entry for that date."
                   (org-schedule nil date)))
               (setq-local org-capture-current-plist
                           (plist-put org-capture-current-plist :immediate-finish t))
-              (unless (org-capture-finalize)
-                (user-error "Org aborted the capture")))
+              (let* (saved
+                     (hooks org-capture-after-finalize-hook)
+                     (org-capture-after-finalize-hook
+                      (cons (lambda () (setq saved (not org-note-abort)))
+                            (if (functionp hooks) (list hooks) hooks))))
+                (condition-case err
+                    (unless (org-capture-finalize)
+                      (user-error "Org aborted the capture"))
+                  (error
+                   (unless saved (signal (car err) (cdr err)))
+                   (message "Capture saved, but after-finalize hook failed: %s"
+                            (error-message-string err))))))
           (when (buffer-live-p capture-buffer)
             (with-current-buffer capture-buffer
               (when (and org-capture-mode (buffer-base-buffer))
@@ -564,7 +574,7 @@ If DATE is non-nil, schedule the entry for that date."
       (org-read-date nil nil nil "SCHEDULED" (current-time)))))
 
 (defun org-capture-dock-submit (&optional schedule)
-  "Save the input through Org capture and clear it on success.
+  "Save the input through Org capture and clear it if still unchanged.
 With SCHEDULE non-nil, prompt for a scheduled date before capturing."
   (interactive)
   (unless (derived-mode-p 'org-capture-dock-mode)
@@ -576,6 +586,8 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
          (dock (and (eq (selected-frame) org-capture-dock--frame)
                     org-capture-dock--frame))
          (host (and dock (window-frame (minibuffer-window dock))))
+         (input (current-buffer))
+         (tick (buffer-chars-modified-tick))
          (text (buffer-substring-no-properties (point-min) (point-max))))
     (condition-case err
         (progn
@@ -589,10 +601,14 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                       (org-capture-dock--capture text date))))
               (when (and (frame-live-p dock) (eq (window-system dock) 'w32))
                 (select-frame-set-input-focus dock))))
-          (erase-buffer)
-          (if note
-              (org-capture-dock--select-kind 'todo "Saved" 'success)
-            (org-capture-dock--status "Saved" 'success)))
+          (when (buffer-live-p input)
+            (with-current-buffer input
+              (if (/= tick (buffer-chars-modified-tick))
+                  (org-capture-dock--status "Saved (draft kept)" 'success)
+                (erase-buffer)
+                (if note
+                    (org-capture-dock--select-kind 'todo "Saved" 'success)
+                  (org-capture-dock--status "Saved" 'success))))))
       (quit
        (org-capture-dock--status "Cancelled" 'warning)
        (signal (car err) (cdr err)))
