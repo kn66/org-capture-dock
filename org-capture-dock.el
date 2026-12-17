@@ -451,7 +451,11 @@ If DATE is non-nil, schedule the entry for that date."
           (when (buffer-live-p capture-buffer)
             (with-current-buffer capture-buffer
               (when (and org-capture-mode (buffer-base-buffer))
-                (let ((org-capture-prepare-finalize-hook nil))
+                (let ((org-capture-prepare-finalize-hook nil)
+                      ;; Org uses kill-region when cancelling a capture.
+                      (kill-ring nil)
+                      (kill-ring-yank-pointer nil)
+                      (interprogram-cut-function nil))
                   (setq-local org-capture-current-plist
                               (plist-put (plist-put org-capture-current-plist
                                                     :prepare-finalize nil)
@@ -504,11 +508,7 @@ If DATE is non-nil, schedule the entry for that date."
            (auto-save-default nil)
            (make-backup-files nil)
            (org-bookmark-names-plist nil)
-           (org-capture-last-stored-marker (make-marker))
-           ;; Org uses kill-region when cancelling a capture.
-           (kill-ring nil)
-           (kill-ring-yank-pointer nil)
-           (interprogram-cut-function nil))
+           (org-capture-last-stored-marker (make-marker)))
       (unwind-protect
           (progn
             (with-current-buffer (find-file-noselect target)

@@ -46,6 +46,20 @@
     (insert-file-contents file)
     (buffer-string)))
 
+(ert-deftest org-capture-dock-failed-task-preserves-clipboard ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let* ((kill-ring (list "Previous" "Older"))
+           (kill-ring-yank-pointer (cdr kill-ring))
+           clipboard-writes
+           (interprogram-cut-function (lambda (text &rest _) (push text clipboard-writes)))
+           (org-capture-before-finalize-hook
+            (list (lambda () (error "Finalization failed")))))
+      (should-error (org-capture-dock-submit) :type 'user-error)
+      (should-not clipboard-writes)
+      (should (equal kill-ring '("Previous" "Older")))
+      (should (eq kill-ring-yank-pointer (cdr kill-ring))))))
+
 (ert-deftest org-capture-dock-shift-return-saves-consecutive-tasks ()
   (org-capture-dock-test--with-inbox
     (let ((shift-return (key-binding (kbd "S-<return>"))))
