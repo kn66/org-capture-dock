@@ -578,6 +578,93 @@
           (cancel-timer org-capture-dock--resize-timer))
         (set-frame-parameter nil key backend)))))
 
+(defmacro org-capture-dock-test--with-hyprctl (&rest body)
+  "Run BODY with a temporary hyprctl that waits for the release file."
+  (declare (indent 0) (debug t))
+  `(org-capture-dock-test--with-inbox
+     (skip-unless (eq system-type 'gnu/linux))
+     (let* ((dir (make-temp-file "dock-hyprctl-" t))
+            (exe (expand-file-name "hyprctl" dir))
+            (release (expand-file-name "release" dir))
+            (dispatches (expand-file-name "dispatches" dir))
+            (exec-path (list dir))
+            (org-capture-dock--frame (selected-frame))
+            (org-capture-dock--resize-process nil)
+            (org-capture-dock--resize-timer nil)
+            (key 'org-capture-dock-resize-backend)
+            (state 'org-capture-dock-resize-state)
+            (original (mapcar (lambda (k) (cons k (frame-parameter nil k)))
+                              (list key state 'title)))
+            fallback)
+       (unwind-protect
+           (progn
+             (with-temp-file exe
+               (insert "#!/bin/sh\ncd \"${0%/*}\" || exit 1\n"
+                       "case \"$2\" in\n"
+                       "  dispatch*) echo \"$2\" >> dispatches; printf 'ok\\nok\\n'; exit;;\n"
+                       "esac\n"
+                       "n=0; while [ ! -f release ]; do\n"
+                       "  n=$((n+1)); [ $n -lt 200 ] || exit 1; sleep 0.01\n"
+                       "done\n"
+                       "if [ -f reply ]; then cat reply; exit; fi\n"
+                       "echo '[{\"pid\":" (number-to-string (emacs-pid))
+                       ",\"title\":\"dock-test\",\"floating\":true,\"address\":\"0xabc\","
+                       "\"monitor\":0,\"at\":[10,20],\"size\":[300,30]}]'\n"
+                       "echo '[{\"id\":0,\"scale\":1,\"reserved\":[0,0,0,0],"
+                       "\"transform\":0,\"width\":1920,\"height\":1080,\"x\":0,\"y\":0}]'\n"))
+             (set-file-modes exe #o700)
+             (modify-frame-parameters nil (list (cons key 'hyprland) (cons state nil)
+                                                '(title . "dock-test")))
+             (cl-letf (((symbol-function 'set-frame-height)
+                        (lambda (_frame lines &rest _) (push lines fallback))))
+               (cl-labels ((pending ()
+                             (seq-find (lambda (p) (equal (car (process-command p)) exe))
+                                       (process-list)))
+                           (finish-query (&optional invalid-reply)
+                             (when invalid-reply
+                               (write-region invalid-reply nil (expand-file-name "reply" dir)
+                                             nil 'silent))
+                             (write-region "" nil release nil 'silent)
+                             (with-timeout (4 (ert-fail "hyprctl did not finish"))
+                               (while (pending) (accept-process-output nil 0.01)))))
+                 ,@body)))
+         (org-capture-dock--cancel-resize)
+         (modify-frame-parameters nil original)
+         (delete-directory dir t)))))
+
+(ert-deftest org-capture-dock-hyprland-async-keeps-latest-draft ()
+  (org-capture-dock-test--with-hyprctl
+    (org-capture-dock--fit-width nil 1)
+    (should (pending))
+    (org-capture-dock-toggle-kind)
+    (insert "Meeting notes")
+    (timer-event-handler org-capture-dock--resize-timer)
+    (finish-query)
+    (should-not fallback)
+    (let ((commands (string-lines (org-capture-dock-test--contents dispatches)))
+          (height (+ (- (frame-pixel-height) (frame-text-height))
+                     (* 7 (frame-char-height)))))
+      (should (= (length commands) 1))
+      (should (string-match-p (format "resize.*y=%d,window=\"address:0xabc\"" height)
+                              (car commands))))))
+
+(ert-deftest org-capture-dock-hyprland-async-invalid-reply-preserves-note-height ()
+  (org-capture-dock-test--with-hyprctl
+    (org-capture-dock-toggle-kind)
+    (finish-query "invalid json")
+    (should (equal fallback '(7)))
+    (should-not (file-exists-p dispatches))))
+
+(ert-deftest org-capture-dock-hyprland-async-stop-cancels-query ()
+  (org-capture-dock-test--with-hyprctl
+    (org-capture-dock--fit-width nil 7)
+    (should (pending))
+    (cl-letf (((symbol-function 'delete-frame) #'ignore))
+      (org-capture-dock-stop))
+    (should-not (pending))
+    (should-not fallback)
+    (should-not (file-exists-p dispatches))))
+
 (ert-deftest org-capture-dock-resizes-from-the-placed-edge ()
   (let ((org-capture-dock-margin 8)
         (workarea '(-1920 24 1920 1056)))

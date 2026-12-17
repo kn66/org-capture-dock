@@ -103,6 +103,7 @@ compositor-managed, select the monitor in the compositor's window rule."
 (defvar-local org-capture-dock--kind 'todo)
 (defvar-local org-capture-dock--other-buffer nil)
 (defvar org-capture-dock--resize-timer nil)
+(defvar org-capture-dock--resize-process nil)
 (defvar-local org-capture-dock--encrypt nil)
 (defvar org-capture-dock--submitting nil)
 
@@ -202,15 +203,38 @@ If LINES is non-nil, also request that many lines of height."
             (when parameters
               (modify-frame-parameters frame parameters))))))))
 
-(defun org-capture-dock--hyprland-json (hyprctl &rest arguments)
-  "Return parsed JSON from HYPRCTL with ARGUMENTS, or nil on failure."
-  (with-temp-buffer
-    (let ((default-directory "/"))
-      (condition-case nil
-          (when (equal 0 (apply #'call-process hyprctl nil t nil "-j" arguments))
-            (goto-char (point-min))
-            (json-parse-buffer :array-type 'list :object-type 'alist))
-        ((file-error json-parse-error) nil)))))
+(defun org-capture-dock--hyprland-batch (hyprctl command window lines receive)
+  "Run COMMAND through HYPRCTL and pass its output to RECEIVE.
+If the command or RECEIVE fails, fall back to LINES for WINDOW."
+  (let ((default-directory "/")
+        (frame (window-frame window))
+        (buffer (window-buffer window))
+        chunks)
+    (condition-case nil
+        (progn
+          (setq org-capture-dock--resize-process
+                (make-process
+                 :name "org-capture-dock-hyprctl"
+                 :command (list hyprctl "--batch" command)
+                 :connection-type 'pipe :noquery t :coding 'utf-8-unix
+                 :filter (lambda (_ output) (push output chunks))
+                 :sentinel
+                 (lambda (process _event)
+                   (when (and (eq process org-capture-dock--resize-process)
+                              (memq (process-status process) '(exit signal)))
+                     (setq org-capture-dock--resize-process nil)
+                     (when (and (eq frame org-capture-dock--frame)
+                                (window-live-p window)
+                                (eq buffer (window-buffer window)))
+                       (with-current-buffer buffer
+                         (unless (and (zerop (process-exit-status process))
+                                      (condition-case nil
+                                          (funcall receive (apply #'concat (nreverse chunks)))
+                                        (error nil)))
+                           (when lines (set-frame-height frame lines)))))))))
+          (process-put org-capture-dock--resize-process :lines lines)
+          t)
+      (file-error nil))))
 
 (defun org-capture-dock--hyprland-workarea (monitor)
   "Return the usable rectangle of Hyprland MONITOR in logical pixels."
@@ -226,28 +250,41 @@ If LINES is non-nil, also request that many lines of height."
             (- (floor height scale) top bottom)))))
 
 (defun org-capture-dock--resize-hyprland (frame window &optional lines)
-  "Ask Hyprland to fit FRAME to WINDOW and optional height LINES.
-Return non-nil on success."
+  "Start fitting FRAME to WINDOW and optional height LINES via Hyprland."
+  (when-let* ((hyprctl (executable-find "hyprctl"))
+              (query (concat "j/clients;j/monitors"
+                             (when (eq (window-system frame) 'x)
+                               ";j/getoption xwayland.force_zero_scaling"))))
+    (org-capture-dock--hyprland-batch
+     hyprctl query window lines
+     (lambda (output)
+       (with-temp-buffer
+         (insert output)
+         (goto-char (point-min))
+         (org-capture-dock--hyprland-apply hyprctl frame window lines))))))
+
+(defun org-capture-dock--hyprland-apply (hyprctl frame window lines)
+  "Read HYPRCTL query results and fit FRAME to WINDOW and LINES."
   (when-let*
-      ((hyprctl (executable-find "hyprctl"))
+      ((clients (json-parse-buffer :array-type 'list :object-type 'alist))
+       (monitors (json-parse-buffer :array-type 'list :object-type 'alist))
        (client (seq-find
                 (lambda (entry)
                   (and (eq (alist-get 'floating entry) t)
                        (equal (alist-get 'pid entry) (emacs-pid))
                        (equal (alist-get 'title entry) (frame-parameter frame 'title))))
-                (org-capture-dock--hyprland-json hyprctl "clients")))
+                clients))
        (address (alist-get 'address client))
        ((string-match-p "\\`0x[[:xdigit:]]+\\'" address))
        (monitor (seq-find
                  (lambda (entry) (equal (alist-get 'id entry) (alist-get 'monitor client)))
-                 (org-capture-dock--hyprland-json hyprctl "monitors")))
+                 monitors))
        (workarea (org-capture-dock--hyprland-workarea monitor))
        ((> (nth 2 workarea) 0))
        (scale (alist-get 'scale monitor))
        (size-ratio
         (if (and (eq (window-system frame) 'x) (/= scale 1))
-            (let ((option (org-capture-dock--hyprland-json
-                           hyprctl "getoption" "xwayland.force_zero_scaling")))
+            (let ((option (json-parse-buffer :object-type 'alist)))
               (pcase (or (alist-get 'bool option) (alist-get 'int option))
                 ((or :false 0) 1)
                 ((or 't 1) (/ 1.0 scale))))
@@ -273,22 +310,24 @@ Return non-nil on success."
                   (org-capture-dock--resize-plan
                    (list left top width height) workarea requested
                    (frame-parameter frame 'org-capture-dock-resize-state))))
-      (when (or (and (= target-left left) (= target-width width) (= target-height height))
-                (with-temp-buffer
-                  (let ((default-directory "/")
-                        (resize (format "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"})"
-                                        target-width target-height address))
-                        (move (format "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})"
-                                      target-left target-top address)))
-                    (and (equal 0 (call-process hyprctl nil t nil "--batch"
-                                                (concat resize ";" move)))
-                         (string-match-p "\\`[[:space:]]*ok[[:space:]]*ok[[:space:]]*\\'"
-                                         (buffer-string))))))
-        (set-frame-parameter frame 'org-capture-dock-resize-state state)
-        t))))
+      (if (and (= target-left left) (= target-width width) (= target-height height))
+          (progn (set-frame-parameter frame 'org-capture-dock-resize-state state) t)
+        (org-capture-dock--hyprland-batch
+         hyprctl
+         (format (concat "dispatch hl.dsp.window.resize({x=%d,y=%d,window=\"address:%s\"});"
+                         "dispatch hl.dsp.window.move({x=%d,y=%d,window=\"address:%s\"})")
+                 target-width target-height address target-left target-top address)
+         window lines
+         (lambda (output)
+           (when (equal (split-string output) '("ok" "ok"))
+             (set-frame-parameter frame 'org-capture-dock-resize-state state)
+             t)))))))
 
 (defun org-capture-dock--cancel-resize ()
   "Discard any pending resize of the dock."
+  (when-let* ((process org-capture-dock--resize-process))
+    (setq org-capture-dock--resize-process nil)
+    (delete-process process))
   (when org-capture-dock--resize-timer
     (cancel-timer org-capture-dock--resize-timer)
     (setq org-capture-dock--resize-timer nil)))
@@ -301,7 +340,8 @@ Return non-nil on success."
     (with-current-buffer buffer
       (let* ((window (frame-root-window frame))
              (width (window-body-width window t)))
-        (unless (= width (org-capture-dock--wanted-body-width window width))
+        (when (or org-capture-dock--resize-process
+                  (/= width (org-capture-dock--wanted-body-width window width)))
           (org-capture-dock--fit-width frame))))))
 
 (defun org-capture-dock--queue-resize (&rest _)
@@ -318,6 +358,8 @@ Return non-nil on success."
   (let* ((frame (or frame org-capture-dock--frame))
          (window (and (frame-live-p frame) (frame-root-window frame))))
     (when (and window (eq (window-buffer window) (current-buffer)))
+      (when (and (not lines) org-capture-dock--resize-process)
+        (setq lines (process-get org-capture-dock--resize-process :lines)))
       (org-capture-dock--cancel-resize)
       (pcase (frame-parameter frame 'org-capture-dock-resize-backend)
         ('hyprland
@@ -818,9 +860,17 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
                                      '((65535 . 65535) 1)))
             (when (seq-contains-p ewmh '_NET_WM_STATE_ABOVE)
               (set-frame-parameter frame 'z-group 'above))
+            (when hyprland
+              (add-hook 'delete-frame-functions #'org-capture-dock--frame-deleted))
             (setq org-capture-dock--frame frame))
         (when (and (frame-live-p frame) (not (eq frame org-capture-dock--frame)))
           (delete-frame frame))))))
+
+(defun org-capture-dock--frame-deleted (frame)
+  "Discard pending work when the compositor closes the dock FRAME."
+  (when (eq frame org-capture-dock--frame)
+    (remove-hook 'delete-frame-functions #'org-capture-dock--frame-deleted)
+    (org-capture-dock--cancel-resize)))
 
 ;;;###autoload
 (defun org-capture-dock-stop ()
