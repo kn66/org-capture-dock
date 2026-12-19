@@ -19,6 +19,7 @@
 
 (require 'ert)
 (require 'ert-x)
+(require 'bookmark)
 (require 'cl-lib)
 (require 'epa-file)
 (require 'org-capture-dock)
@@ -405,6 +406,42 @@
       (org-capture-dock-toggle-kind)
       (should (equal (buffer-string) ""))
       (should (= 1 (length (directory-files org-capture-dock-note-directory nil "\\.org\\'")))))))
+
+(ert-deftest org-capture-dock-failed-capture-preserves-last-stored-task ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-file other :suffix ".org"
+      (let ((org-capture-last-stored-marker (make-marker))
+            (org-bookmark-names-plist '(:last-capture "dock-test"))
+            (bookmark-default-file (concat inbox ".bookmarks"))
+            (bookmark-alist nil)
+            (bookmark-alist-modification-count 0)
+            (bookmark-save-flag nil))
+        (write-region "* Existing\n" nil inbox nil 'silent)
+        (insert "First")
+        (org-capture-dock-submit)
+        (insert "Second")
+        (let ((org-capture-templates
+               (list (list "t" "Other" 'entry (list 'file other) "* TODO %i")))
+              (org-capture-before-finalize-hook
+               (list (lambda () (error "Finalization failed")))))
+          (unwind-protect
+              (progn
+                (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t)
+                (should (equal (buffer-string) "Second"))
+                (should (equal (org-file-contents other) ""))
+                (save-window-excursion
+                  (let ((org-bookmark-names-plist nil))
+                    (org-capture-goto-last-stored))
+                  (should (equal buffer-file-name inbox))
+                  (should (looking-at-p (regexp-quote "* TODO First")))
+                  ;; Closing the target forces Org to use its bookmark.
+                  (kill-buffer (current-buffer))
+                  (org-capture-goto-last-stored)
+                  (should (equal buffer-file-name inbox))
+                  (should (looking-at-p (regexp-quote "* TODO First")))))
+            (when-let* ((buffer (get-file-buffer other)))
+              (with-current-buffer buffer (set-buffer-modified-p nil))
+              (kill-buffer buffer))))))))
 
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
   (org-capture-dock-test--with-inbox

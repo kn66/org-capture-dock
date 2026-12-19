@@ -537,8 +537,18 @@ If DATE is non-nil, schedule the entry for that date."
          (org-capture-link-is-already-stored t)
          (org-note-abort nil)
          (display-buffer-overriding-action '(display-buffer-same-window))
+         (last-stored org-capture-last-stored-marker)
+         (bookmark (plist-get org-bookmark-names-plist :last-capture))
          capture-buffer target-buffer saved
-         (mark-saved (lambda () (setq saved (not org-note-abort)))))
+         (mark-saved
+          (lambda ()
+            (unless (or saved org-note-abort)
+              (setq saved t)
+              (move-marker last-stored org-capture-last-stored-marker)
+              (when (and bookmark (or (not (boundp 'org-capture-bookmark))
+                                      (with-no-warnings org-capture-bookmark)))
+                (with-demoted-errors "Bookmark set error: %S"
+                  (org-with-point-at last-stored (bookmark-set bookmark))))))))
     (unless (and (consp entry) (nth 2 entry))
       (user-error "Choose an Org capture template key, not a group"))
     (when (and date (not (eq (nth 2 entry) 'entry)))
@@ -568,8 +578,12 @@ If DATE is non-nil, schedule the entry for that date."
               (with-current-buffer target-buffer
                 (add-hook 'after-save-hook mark-saved -100 t))
               (condition-case err
-                  (unless (org-capture-finalize)
-                    (user-error "Org aborted the capture"))
+                  ;; Org records the jump target before running before-finalize hooks.
+                  (let ((org-capture-last-stored-marker (make-marker))
+                        (org-bookmark-names-plist
+                         (plist-put (copy-sequence org-bookmark-names-plist) :last-capture nil)))
+                    (unless (org-capture-finalize)
+                      (user-error "Org aborted the capture")))
                 ((error quit)
                  (unless saved (signal (car err) (cdr err)))
                  (message "Capture saved, but finalization failed: %s"
