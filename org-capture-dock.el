@@ -167,7 +167,7 @@ If LINES is non-nil, also request that many lines of height."
          (monitor (frame-monitor-attributes frame))
          (workarea (or fixed-workarea (alist-get 'workarea monitor)
                        (alist-get 'geometry monitor)))
-         (position (alist-get 'outer-position (frame-geometry frame))))
+         (position (frame-position frame)))
     (when (and workarea (> (nth 2 workarea) 0) position)
       (let* ((left (car position))
              (outer-width (frame-outer-width frame))
@@ -522,8 +522,7 @@ When LINES is non-nil, request that many lines of height."
 If DATE is non-nil, schedule the entry for that date."
   (let* ((entry (copy-tree
                  (or template (org-capture-select-template org-capture-dock-template-key))))
-         (token (format "ORG-CAPTURE-DOCK-%s"
-                        (md5 (format "%S/%S" (current-time) (random)))))
+         (token (concat "ORG-CAPTURE-DOCK-" (org-id-uuid)))
          (org-capture-initial token)
          (org-store-link-plist nil)
          (org-capture-link-is-already-stored t)
