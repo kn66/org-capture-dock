@@ -509,21 +509,27 @@ When LINES is non-nil, request that many lines of height."
   (add-hook 'after-change-functions #'org-capture-dock--queue-resize nil t)
   (org-capture-dock--status))
 
-(defun org-capture-dock--start-capture (token)
-  "Start capture and undo the insertion for TOKEN if setup fails."
-  ;; Org kills the indirect buffer on setup errors, detaching its markers.
-  (let ((rollback
-         (lambda ()
-           (when (and (buffer-base-buffer)
-                      (equal (org-capture-get :initial 'local) token))
-             (when-let* ((beg (org-capture-get :begin-marker 'local))
-                         (end (org-capture-get :end-marker 'local)))
-               (org-with-wide-buffer
-                 (delete-region beg end)))))))
+(defun org-capture-dock--start-capture (token remember-target)
+  "Run REMEMBER-TARGET before Org widens and undo TOKEN on setup failure."
+  ;; For ID targets Org widens before recording the target region.
+  (let* ((id-target (eq (car-safe (nth 3 org-capture-entry)) 'id))
+         (probe (if id-target 'org-capture-target-buffer
+                  'org-capture-put-target-region-and-position))
+         ;; Org kills the indirect buffer on setup errors, detaching its markers.
+         (rollback
+          (lambda ()
+            (when (and (buffer-base-buffer)
+                       (equal (org-capture-get :initial 'local) token))
+              (when-let* ((beg (org-capture-get :begin-marker 'local))
+                          (end (org-capture-get :end-marker 'local)))
+                (org-with-wide-buffer
+                  (delete-region beg end)))))))
     (unwind-protect
         (progn
+          (advice-add probe (if id-target :filter-return :before) remember-target)
           (add-hook 'kill-buffer-hook rollback)
           (org-capture))
+      (advice-remove probe remember-target)
       (remove-hook 'kill-buffer-hook rollback))))
 
 (defun org-capture-dock--capture (text date &optional template)
@@ -540,6 +546,17 @@ If DATE is non-nil, schedule the entry for that date."
          (last-stored org-capture-last-stored-marker)
          (bookmark (plist-get org-bookmark-names-plist :last-capture))
          capture-buffer target-buffer saved
+         target-start target-end target-point
+         ;; Track insertions and rollbacks even when Org exits before restoring
+         ;; the target restriction.
+         (remember-target
+          (lambda (&optional buffer)
+            (with-current-buffer (or buffer (current-buffer))
+              (when (and (buffer-narrowed-p) (equal (org-capture-get :initial) token))
+                (setq target-start (copy-marker (point-min))
+                      target-end (copy-marker (point-max) t)
+                      target-point (point-marker))))
+            buffer))
          (mark-saved
           (lambda ()
             (unless (or saved org-note-abort)
@@ -562,7 +579,7 @@ If DATE is non-nil, schedule the entry for that date."
       (save-window-excursion
         (unwind-protect
             (progn
-              (org-capture-dock--start-capture token)
+              (org-capture-dock--start-capture token remember-target)
               (setq capture-buffer (current-buffer))
               (unless (and org-capture-mode (buffer-base-buffer))
                 (error "Org did not open a capture buffer"))
@@ -604,7 +621,11 @@ If DATE is non-nil, schedule the entry for that date."
                     (setq-local org-capture-current-plist
                                 (org-combine-plists org-capture-current-plist
                                                     '(:prepare-finalize nil :no-save t)))
-                    (ignore-errors (org-capture-kill))))))))))))
+                    (ignore-errors (org-capture-kill)))))))
+          (when (and target-start (marker-buffer target-start))
+            (with-current-buffer (marker-buffer target-start)
+              (narrow-to-region target-start target-end)
+              (goto-char target-point))))))))
 
 (defvar epa-inhibit)
 (declare-function epa-file-write-region "epa-file")

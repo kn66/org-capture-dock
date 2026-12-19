@@ -23,6 +23,7 @@
 (require 'cl-lib)
 (require 'epa-file)
 (require 'org-capture-dock)
+(require 'org-id)
 (defvar epa-file-select-keys)
 
 (defmacro org-capture-dock-test--with-inbox (&rest body)
@@ -211,6 +212,69 @@
       (org-capture-dock-submit)
       (should (equal (org-file-contents inbox)
                      "* Existing draft\n* TODO Call back\n")))))
+
+(ert-deftest org-capture-dock-preserves-target-narrowing ()
+  (dolist (phase '(setup before-save after-save missing-target success))
+    (dolist (prepend '(nil t))
+      (ert-info ((format "Phase %s, prepend %s" phase prepend))
+        (org-capture-dock-test--with-inbox
+          (let* ((target (find-file-noselect inbox))
+                 (original "* First\n* Second\n* Third\n")
+                 (entry "* TODO Call back\n")
+                 (location (if (eq phase 'missing-target)
+                               (list 'file+regexp inbox "^Missing$")
+                             (list 'file inbox)))
+                 (org-capture-templates
+                  (list (list "t" "Task" 'entry location "* TODO %i" :prepend prepend)))
+                 failed
+                 (fail (lambda () (setq failed t) (error "Hook failed")))
+                 (org-capture-mode-hook (when (eq phase 'setup) (list fail)))
+                 (org-capture-before-finalize-hook (when (eq phase 'before-save) (list fail))))
+            (with-current-buffer target
+              (insert original)
+              (save-buffer)
+              (goto-char (point-min))
+              (forward-line 1)
+              (narrow-to-region (point) (line-beginning-position 2))
+              (forward-char 2)
+              (when (eq phase 'after-save) (add-hook 'after-save-hook fail nil t)))
+            (insert "Call back")
+            (if (memq phase '(success after-save))
+                (progn
+                  (org-capture-dock-submit)
+                  (should (equal (buffer-string) ""))
+                  (should (equal (org-file-contents inbox)
+                                 (if prepend (concat entry original) (concat original entry)))))
+              (should-error (org-capture-dock-submit) :type 'error)
+              (should (equal (buffer-string) "Call back"))
+              (should (equal (org-file-contents inbox) original)))
+            (when (memq phase '(setup before-save after-save)) (should failed))
+            (with-current-buffer target
+              (should (buffer-narrowed-p))
+              (should (equal (buffer-string) "* Second\n"))
+              (should (looking-at-p "Second"))
+              (widen)
+              (should (equal (buffer-string) (org-file-contents inbox))))))))))
+
+(ert-deftest org-capture-dock-preserves-narrowing-for-id-target ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox))
+          (org-id-locations (make-hash-table :test 'equal))
+          (org-id-track-globally t)
+          (org-capture-templates '(("t" "Task" entry (id "dock-test") "* TODO %i"))))
+      (with-current-buffer target
+        (insert "* First\n* Tasks\n:PROPERTIES:\n:ID: dock-test\n:END:\n")
+        (save-buffer)
+        (puthash "dock-test" inbox org-id-locations)
+        (goto-char (point-min))
+        (narrow-to-region (point) (line-beginning-position 2))
+        (forward-char 2))
+      (insert "Call back")
+      (org-capture-dock-submit)
+      (should (string-suffix-p "** TODO Call back\n" (org-file-contents inbox)))
+      (with-current-buffer target
+        (should (equal (buffer-string) "* First\n"))
+        (should (looking-at-p "First"))))))
 
 (ert-deftest org-capture-dock-retry-after-target-failure ()
   (org-capture-dock-test--with-inbox
