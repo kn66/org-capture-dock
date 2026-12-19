@@ -416,8 +416,7 @@ When LINES is non-nil, request that many lines of height."
   (unless (eq kind org-capture-dock--kind)
     (when org-capture-dock--submitting (user-error "Capture is in progress"))
     (let ((source (current-buffer))
-          (window (selected-window))
-          (dedicated (window-dedicated-p)))
+          (window (selected-window)))
       (unless (buffer-live-p org-capture-dock--other-buffer)
         (setq org-capture-dock--other-buffer
               (generate-new-buffer (if (eq kind 'note)
@@ -427,11 +426,8 @@ When LINES is non-nil, request that many lines of height."
           (setq org-capture-dock--kind kind
                 org-capture-dock--other-buffer source)
           (org-capture-dock-mode)))
-      (unwind-protect
-          (progn
-            (set-window-dedicated-p window nil)
-            (set-window-buffer window org-capture-dock--other-buffer))
-        (set-window-dedicated-p window dedicated))
+      (with-window-non-dedicated window
+        (set-window-buffer window org-capture-dock--other-buffer))
       (set-buffer (window-buffer window))
       (when (eq source org-capture-dock--buffer)
         (setq org-capture-dock--buffer (current-buffer))))
@@ -551,15 +547,9 @@ If DATE is non-nil, schedule the entry for that date."
               (setq capture-buffer (current-buffer))
               (unless (and org-capture-mode (buffer-base-buffer))
                 (error "Org did not open a capture buffer"))
-              (unless (save-excursion
-                        (goto-char (point-min))
-                        (search-forward token nil t))
-                (user-error "The dock template must insert %%i"))
               ;; Org expands prompts and %? after %i. Insert the draft literally.
-              (save-excursion
-                (goto-char (point-min))
-                (while (search-forward token nil t)
-                  (replace-match text t t)))
+              (unless (replace-string-in-region token text (point-min))
+                (user-error "The dock template must insert %%i"))
               (when date
                 (save-excursion
                   (goto-char (org-capture-get :position-for-last-stored 'local))
