@@ -320,6 +320,92 @@
     (should (equal (org-file-contents inbox)
                    "* TODO Call\nSCHEDULED: <2030-03-05 Tue>\n"))))
 
+(ert-deftest org-capture-dock-mode-change-during-date-selection-aborts-save ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-read-date-popup-calendar nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _)
+                   (with-current-buffer todo (text-mode))
+                   "2030-03-05")))
+        (should-error (org-capture-dock-submit-scheduled) :type 'user-error)))
+    (should (eq major-mode 'text-mode))
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-file-contents inbox) ""))))
+
+(ert-deftest org-capture-dock-rejects-read-only-task-before-saving ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (read-only-mode 1)
+    (should-error (org-capture-dock-submit) :type 'buffer-read-only)
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-file-contents inbox) ""))
+    (read-only-mode -1)
+    (org-capture-dock-submit)
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-rejects-read-only-note-before-saving ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (read-only-mode 1)
+      (should-error (org-capture-dock-submit) :type 'buffer-read-only)
+      (should (equal (buffer-string) "Meeting\nAgenda"))
+      (should-not (directory-files org-capture-dock-note-directory nil
+                                   directory-files-no-dot-files-regexp))
+      (read-only-mode -1)
+      (org-capture-dock-submit)
+      (should (= 1 (length (directory-files org-capture-dock-note-directory nil "\\.org\\'")))))))
+
+(ert-deftest org-capture-dock-keeps-read-only-draft-after-save ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (let* ((note (current-buffer))
+             (org-capture-after-finalize-hook
+              (list (lambda () (with-current-buffer note (read-only-mode 1))))))
+        (org-capture-dock-submit))
+      (should buffer-read-only)
+      (should (equal (buffer-string) "Meeting\nAgenda"))
+      (should (string-search "Saved (draft kept)" header-line-format))
+      (should (= 1 (length (directory-files org-capture-dock-note-directory nil "\\.org\\'")))))))
+
+(ert-deftest org-capture-dock-keeps-draft-on-mode-change-after-save ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-capture-after-finalize-hook
+           (list (lambda () (with-current-buffer todo (text-mode))))))
+      (org-capture-dock-submit))
+    (should (eq major-mode 'text-mode))
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-erase-error-after-save-reports-remaining-draft ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (add-hook 'before-change-functions (lambda (&rest _) (error "Erase blocked")) nil t)
+      (org-capture-dock-submit)
+      (should (equal (buffer-string) "Meeting\nAgenda"))
+      (should (string-search "Saved (draft kept)" header-line-format))
+      (should (= 1 (length (directory-files org-capture-dock-note-directory nil "\\.org\\'")))))))
+
+(ert-deftest org-capture-dock-erase-error-after-change-finishes-note ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (insert "Pending task")
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (add-hook 'after-change-functions (lambda (&rest _) (error "After erase")) nil t)
+      (org-capture-dock-submit)
+      (should (equal (buffer-string) "Pending task"))
+      (org-capture-dock-toggle-kind)
+      (should (equal (buffer-string) ""))
+      (should (= 1 (length (directory-files org-capture-dock-note-directory nil "\\.org\\'")))))))
+
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")

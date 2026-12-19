@@ -709,15 +709,45 @@ If DATE is non-nil, schedule the entry for that date."
             (org-read-date nil nil nil "SCHEDULED" (current-time))))
       (org-read-date nil nil nil "SCHEDULED" (current-time)))))
 
+(defun org-capture-dock--check-draft ()
+  "Check that the current draft can be submitted and cleared."
+  (org-capture-dock--check-mode)
+  (barf-if-buffer-read-only)
+  (when (buffer-narrowed-p)
+    (user-error "Run M-x widen before saving the draft")))
+
+(defun org-capture-dock--clear-saved-draft (tick)
+  "Clear the unchanged draft saved at TICK and return non-nil if empty."
+  (when (and (not buffer-read-only) (not (buffer-narrowed-p))
+             (= tick (buffer-chars-modified-tick)))
+    (condition-case err
+        (erase-buffer)
+      ((error quit)
+       (message "Saved, but clearing the draft failed: %s" (error-message-string err))))
+    ;; A change hook can fail either before or after deletion.
+    (zerop (buffer-size))))
+
+(defun org-capture-dock--finish-submit (tick)
+  "Update the dock after saving the draft recorded at modification TICK."
+  (cond
+   ((not (derived-mode-p 'org-capture-dock-mode))
+    (message "Saved (draft kept)"))
+   ((not (org-capture-dock--clear-saved-draft tick))
+    (org-capture-dock--status "Saved (draft kept)" 'success))
+   ((eq org-capture-dock--kind 'note)
+    (unless (eq buffer-undo-list t) (setq buffer-undo-list nil))
+    (if (org-capture-dock--other-draft-changed-mode-p)
+        (org-capture-dock--status "Saved (TODO unavailable)" 'success)
+      (org-capture-dock--select-kind 'todo "Saved" 'success)))
+   (t (org-capture-dock--status "Saved" 'success))))
+
 (defun org-capture-dock-submit (&optional schedule)
   "Save the input through Org capture and clear it if still unchanged.
 With SCHEDULE non-nil, prompt for a scheduled date before capturing."
   (interactive nil org-capture-dock-mode)
-  (org-capture-dock--check-mode)
+  (org-capture-dock--check-draft)
   (when org-capture-dock--submitting
     (user-error "Org capture is already running"))
-  (when (buffer-narrowed-p)
-    (user-error "Run M-x widen before saving the draft"))
   (let* ((note (eq org-capture-dock--kind 'note))
          (encrypt org-capture-dock--encrypt)
          (dock (and (eq (selected-frame) org-capture-dock--frame)
@@ -733,29 +763,31 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
           (let ((org-capture-dock--submitting t))
             (unwind-protect
                 (let ((date (when (and schedule (not note)) (org-capture-dock--read-date))))
+                  (when date
+                    (with-current-buffer input (org-capture-dock--check-draft)))
                   (with-selected-frame (or host (selected-frame))
                     (if note (org-capture-dock--save-note text encrypt)
                       (org-capture-dock--capture text date))))
               (when (and (frame-live-p dock) (eq (window-system dock) 'w32))
-                (select-frame-set-input-focus dock))))
-          (when (buffer-live-p input)
-            (set-buffer input)
-            (if (/= tick (buffer-chars-modified-tick))
-                (org-capture-dock--status "Saved (draft kept)" 'success)
-              (erase-buffer)
-              (if note
-                  (progn
-                    (unless (eq buffer-undo-list t) (setq buffer-undo-list nil))
-                    (if (org-capture-dock--other-draft-changed-mode-p)
-                        (org-capture-dock--status "Saved (TODO unavailable)" 'success)
-                      (org-capture-dock--select-kind 'todo "Saved" 'success)))
-                (org-capture-dock--status "Saved" 'success)))))
-      (quit
-       (org-capture-dock--status "Cancelled" 'warning)
-       (signal (car err) (cdr err)))
-      (error
-       (org-capture-dock--status "Failed" 'error (error-message-string err))
-       (signal (car err) (cdr err))))))
+                (condition-case focus-error
+                    (select-frame-set-input-focus dock)
+                  ((error quit)
+                   (message "Could not restore dock focus: %s"
+                            (error-message-string focus-error))))))))
+      ((error quit)
+       (when (buffer-live-p input)
+         (with-current-buffer input
+           (when (derived-mode-p 'org-capture-dock-mode)
+             (if (eq (car err) 'quit)
+                 (org-capture-dock--status "Cancelled" 'warning)
+               (org-capture-dock--status "Failed" 'error (error-message-string err))))))
+       (signal (car err) (cdr err))))
+    (when (buffer-live-p input)
+      (set-buffer input)
+      (condition-case err
+          (org-capture-dock--finish-submit tick)
+        ((error quit)
+         (message "Saved, but dock update failed: %s" (error-message-string err)))))))
 
 (defun org-capture-dock--workarea (frame)
   "Return the work area for the configured monitor or that of FRAME."
