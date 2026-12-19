@@ -95,6 +95,45 @@
       (should-error (call-interactively command) :type 'user-error)
       (should (equal (buffer-string) "Unsaved note")))))
 
+(ert-deftest org-capture-dock-rejects-switch-to-draft-after-mode-change ()
+  (org-capture-dock-test--with-inbox
+    (insert "Pending task")
+    (org-capture-dock-toggle-kind)
+    (let ((note (current-buffer)))
+      (insert "Unsaved note")
+      (org-capture-dock-toggle-kind)
+      (with-current-buffer note (text-mode))
+      (should-error (org-capture-dock-toggle-kind) :type 'user-error)
+      (should (eq (window-buffer) todo))
+      (should (eq (current-buffer) todo))
+      (should (equal (buffer-string) "Pending task"))
+      (with-current-buffer note
+        (should (eq major-mode 'text-mode))
+        (should (equal (buffer-string) "Unsaved note"))
+        (org-capture-dock-mode))
+      (org-capture-dock-toggle-kind)
+      (should (eq (window-buffer) note))
+      (should (equal (buffer-string) "Unsaved note")))))
+
+(ert-deftest org-capture-dock-keeps-saved-note-when-todo-mode-changed ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (insert "Pending task")
+      (org-capture-dock-toggle-kind)
+      (let ((note (current-buffer)))
+        (insert "Meeting\nAgenda")
+        (with-current-buffer todo (text-mode))
+        (org-capture-dock-submit)
+        (should (eq (window-buffer) note))
+        (should (equal (buffer-string) ""))
+        (should (string-match-p "Saved" header-line-format))
+        (with-current-buffer todo
+          (should (eq major-mode 'text-mode))
+          (should (equal (buffer-string) "Pending task")))
+        (let ((files (directory-files org-capture-dock-note-directory t "\\.org\\'")))
+          (should (= (length files) 1))
+          (should (string-suffix-p "\n\nAgenda\n" (org-file-contents (car files)))))))))
+
 (ert-deftest org-capture-dock-failed-task-preserves-clipboard ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")

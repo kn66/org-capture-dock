@@ -412,10 +412,19 @@ When LINES is non-nil, request that many lines of height."
     (force-mode-line-update))
   (org-capture-dock--fit-width nil lines))
 
+(defun org-capture-dock--other-draft-changed-mode-p ()
+  "Return non-nil if the other draft has left the dock mode."
+  (and (buffer-live-p org-capture-dock--other-buffer)
+       (with-current-buffer org-capture-dock--other-buffer
+         (not (derived-mode-p 'org-capture-dock-mode)))))
+
 (defun org-capture-dock--select-kind (kind &optional label face)
   "Switch to the draft for KIND and display optional LABEL in FACE."
   (unless (eq kind org-capture-dock--kind)
     (when org-capture-dock--submitting (user-error "Capture is in progress"))
+    (when (org-capture-dock--other-draft-changed-mode-p)
+      (user-error "Run M-x org-capture-dock-mode in %s to resume the draft"
+                  (buffer-name org-capture-dock--other-buffer)))
     (let ((source (current-buffer))
           (window (selected-window)))
       (unless (buffer-live-p org-capture-dock--other-buffer)
@@ -737,7 +746,9 @@ With SCHEDULE non-nil, prompt for a scheduled date before capturing."
               (if note
                   (progn
                     (unless (eq buffer-undo-list t) (setq buffer-undo-list nil))
-                    (org-capture-dock--select-kind 'todo "Saved" 'success))
+                    (if (org-capture-dock--other-draft-changed-mode-p)
+                        (org-capture-dock--status "Saved (TODO unavailable)" 'success)
+                      (org-capture-dock--select-kind 'todo "Saved" 'success)))
                 (org-capture-dock--status "Saved" 'success)))))
       (quit
        (org-capture-dock--status "Cancelled" 'warning)
