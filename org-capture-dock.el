@@ -508,8 +508,7 @@ When LINES is non-nil, request that many lines of height."
                       (equal (org-capture-get :initial 'local) token))
              (when-let* ((beg (org-capture-get :begin-marker 'local))
                          (end (org-capture-get :end-marker 'local)))
-               (save-restriction
-                 (widen)
+               (org-with-wide-buffer
                  (delete-region beg end)))))))
     (unwind-protect
         (progn
@@ -536,9 +535,9 @@ If DATE is non-nil, schedule the entry for that date."
       (user-error "Scheduling requires an Org entry template.  Use Shift+Enter to capture without a date"))
     (when (plist-get (nthcdr 5 entry) :no-save)
       (user-error "The dock template must save its target"))
-    (setcdr (nthcdr 4 entry)
-            (plist-put (plist-put (nthcdr 5 entry) :immediate-finish nil)
-                       :jump-to-captured nil))
+    (setf (nthcdr 5 entry)
+          (org-combine-plists (nthcdr 5 entry)
+                              '(:immediate-finish nil :jump-to-captured nil)))
     (let ((org-capture-entry entry))
       (save-window-excursion
         (unwind-protect
@@ -582,9 +581,8 @@ If DATE is non-nil, schedule the entry for that date."
                       (kill-ring-yank-pointer nil)
                       (interprogram-cut-function nil))
                   (setq-local org-capture-current-plist
-                              (plist-put (plist-put org-capture-current-plist
-                                                    :prepare-finalize nil)
-                                         :no-save t))
+                              (org-combine-plists org-capture-current-plist
+                                                  '(:prepare-finalize nil :no-save t)))
                   (ignore-errors (org-capture-kill)))))))))))
 
 (defvar epa-inhibit)
