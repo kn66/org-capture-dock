@@ -150,13 +150,33 @@
       (should (equal kill-ring '("Previous" "Older")))
       (should (eq kill-ring-yank-pointer (cdr kill-ring))))))
 
+(ert-deftest org-capture-dock-return-follows-ret-rebinding ()
+  (org-capture-dock-test--with-inbox
+    (use-local-map (copy-keymap (current-local-map)))
+    (local-set-key (kbd "RET") #'newline)
+    (execute-kbd-macro [return])
+    (should (equal (buffer-string) "\n"))))
+
+(ert-deftest org-capture-dock-respects-popup-calendar-setting ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (dolist (setting '(nil t))
+      (let ((org-read-date-popup-calendar setting))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'org-read-date)
+                   (lambda (&rest _) (throw 'popup org-read-date-popup-calendar))))
+          (should (eq setting (catch 'popup
+                                (org-capture-dock-submit-scheduled)
+                                (ert-fail "No date prompt")))))))))
+
 (ert-deftest org-capture-dock-shift-return-saves-consecutive-tasks ()
   (org-capture-dock-test--with-inbox
     (let ((shift-return (key-binding (kbd "S-<return>"))))
       (dolist (task '("見積もりを確認" "記号 %? %^{例} %(+ 1 2) を記録"))
         (insert task)
         (call-interactively shift-return)
-        (should (equal (buffer-string) ""))))
+        (should (equal (buffer-string) ""))
+        (should-not (buffer-modified-p))))
     (should (equal (org-file-contents inbox)
                    "* TODO 見積もりを確認\n* TODO 記号 %? %^{例} %(+ 1 2) を記録\n"))))
 
@@ -382,6 +402,7 @@
                    "2030-03-05")))
         (org-capture-dock-submit-scheduled)))
     (should (equal (buffer-string) "Call tomorrow"))
+    (should (buffer-modified-p))
     (should (equal (org-file-contents inbox)
                    "* TODO Call\nSCHEDULED: <2030-03-05 Tue>\n"))))
 
@@ -632,6 +653,7 @@
                        "GitLab デプロイ手順\n1. git pull\n2. Keep %? and %^{value} literally"))
         (call-interactively (key-binding (kbd "C-c C-c")))
         (should (equal (buffer-string) "Pending task"))
+        (should (buffer-modified-p))
         (let* ((files (directory-files notes t "\\.org\\'"))
                (contents (org-file-contents (car files))))
           (should (= (length files) 1))
@@ -644,6 +666,7 @@
                                   contents)))
         (call-interactively (key-binding (kbd "C-c C-m")))
         (should (equal (buffer-string) ""))
+        (should-not (buffer-modified-p))
         (call-interactively (key-binding (kbd "C-c C-m")))
         (should (equal (buffer-string) "Pending task"))
         (call-interactively (key-binding (kbd "S-<return>")))

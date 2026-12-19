@@ -473,7 +473,6 @@ When LINES is non-nil, request that many lines of height."
 (defvar-keymap org-capture-dock-mode-map
   :doc "Keys for the Org capture dock input buffer."
   "RET" #'org-capture-dock-return
-  "<return>" #'org-capture-dock-return
   "S-RET" #'org-capture-dock-submit
   "S-<return>" #'org-capture-dock-submit
   "C-c C-c" #'org-capture-dock-submit
@@ -486,7 +485,16 @@ When LINES is non-nil, request that many lines of height."
   (put variable 'permanent-local t))
 
 (define-derived-mode org-capture-dock-mode text-mode "Capture Dock"
-  "Edit a TODO or a standalone note for Org capture."
+  "Edit a TODO or a standalone note for Org capture.
+
+In a TODO draft, \\[org-capture-dock-return] prompts for a scheduled date.
+In a note, it inserts a newline.
+
+Use \\[org-capture-dock-submit] to save a TODO without a date or save a note.
+Use \\[org-capture-dock-toggle-kind] to switch between drafts.
+Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
+
+\\{org-capture-dock-mode-map}"
   :after-hook (when (eq org-capture-dock--kind 'todo) (auto-fill-mode -1))
   (setq-local mode-line-format nil
               header-line-format nil
@@ -726,7 +734,6 @@ If DATE is non-nil, schedule the entry for that date."
                     (no-focus-on-map . nil)
                     (menu-bar-lines . 0) (tool-bar-lines . 0))
                   calendar-frame-parameters))
-         (org-read-date-popup-calendar (or gui org-read-date-popup-calendar))
          (org-overriding-default-time nil)
          (org-time-was-given nil))
     (if windows
@@ -760,7 +767,9 @@ If DATE is non-nil, schedule the entry for that date."
       ((error quit)
        (message "Saved, but clearing the draft failed: %s" (error-message-string err))))
     ;; A change hook can fail either before or after deletion.
-    (zerop (buffer-size))))
+    (when (zerop (buffer-size))
+      (set-buffer-modified-p nil)
+      t)))
 
 (defun org-capture-dock--finish-submit (tick)
   "Update the dock after saving the draft recorded at modification TICK."
