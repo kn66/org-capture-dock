@@ -528,7 +528,8 @@ If DATE is non-nil, schedule the entry for that date."
          (org-capture-link-is-already-stored t)
          (org-note-abort nil)
          (display-buffer-overriding-action '(display-buffer-same-window))
-         capture-buffer)
+         capture-buffer target-buffer saved
+         (mark-saved (lambda () (setq saved (not org-note-abort)))))
     (unless (and (consp entry) (nth 2 entry))
       (user-error "Choose an Org capture template key, not a group"))
     (when (and date (not (eq (nth 2 entry) 'entry)))
@@ -554,35 +555,33 @@ If DATE is non-nil, schedule the entry for that date."
                   (goto-char (org-capture-get :position-for-last-stored 'local))
                   (org-schedule nil date)))
               (setf (plist-get org-capture-current-plist :immediate-finish) t)
-              (let* (saved
-                     (mark-saved (lambda () (setq saved (not org-note-abort))))
-                     (after (org-capture-get :after-finalize 'local))
-                     (hooks org-capture-after-finalize-hook)
-                     (org-capture-after-finalize-hook
-                      (cons mark-saved (if (functionp hooks) (list hooks) hooks))))
-                ;; Template functions run before the global hook.
-                (when after
-                  (setf (plist-get org-capture-current-plist :after-finalize)
-                        (cons mark-saved (if (functionp after) (list after) after))))
-                (condition-case err
-                    (unless (org-capture-finalize)
-                      (user-error "Org aborted the capture"))
-                  ((error quit)
-                   (unless saved (signal (car err) (cdr err)))
-                   (message "Capture saved, but after-finalize hook failed: %s"
-                            (error-message-string err))))))
+              (setq target-buffer (buffer-base-buffer))
+              (with-current-buffer target-buffer
+                (add-hook 'after-save-hook mark-saved -100 t))
+              (condition-case err
+                  (unless (org-capture-finalize)
+                    (user-error "Org aborted the capture"))
+                ((error quit)
+                 (unless saved (signal (car err) (cdr err)))
+                 (message "Capture saved, but finalization failed: %s"
+                          (error-message-string err)))))
+          (when (buffer-live-p target-buffer)
+            (with-current-buffer target-buffer
+              (remove-hook 'after-save-hook mark-saved t)))
           (when (buffer-live-p capture-buffer)
             (with-current-buffer capture-buffer
               (when (and org-capture-mode (buffer-base-buffer))
-                (let ((org-capture-prepare-finalize-hook nil)
-                      ;; Org uses kill-region when cancelling a capture.
-                      (kill-ring nil)
-                      (kill-ring-yank-pointer nil)
-                      (interprogram-cut-function nil))
-                  (setq-local org-capture-current-plist
-                              (org-combine-plists org-capture-current-plist
-                                                  '(:prepare-finalize nil :no-save t)))
-                  (ignore-errors (org-capture-kill)))))))))))
+                (if saved
+                    (kill-buffer capture-buffer)
+                  (let ((org-capture-prepare-finalize-hook nil)
+                        ;; Org uses kill-region when cancelling a capture.
+                        (kill-ring nil)
+                        (kill-ring-yank-pointer nil)
+                        (interprogram-cut-function nil))
+                    (setq-local org-capture-current-plist
+                                (org-combine-plists org-capture-current-plist
+                                                    '(:prepare-finalize nil :no-save t)))
+                    (ignore-errors (org-capture-kill))))))))))))
 
 (defvar epa-inhibit)
 (declare-function epa-file-write-region "epa-file")
@@ -630,7 +629,8 @@ If DATE is non-nil, schedule the entry for that date."
            (auto-save-default nil)
            (make-backup-files nil)
            (org-bookmark-names-plist nil)
-           (org-capture-last-stored-marker (make-marker)))
+           (org-capture-last-stored-marker (make-marker))
+           published)
       (unwind-protect
           (progn
             (with-current-buffer (find-file-noselect target)
@@ -652,11 +652,17 @@ If DATE is non-nil, schedule the entry for that date."
                      until (ignore-error file-already-exists
                              (org-capture-dock--publish-note
                               target (expand-file-name name directory))
-                             t)))
-        (when-let* ((buffer (get-file-buffer target)))
-          (with-current-buffer buffer (set-buffer-modified-p nil))
-          (kill-buffer buffer))
-        (delete-directory stage t)))))
+                             (setq published t))))
+        (condition-case err
+            (unwind-protect
+                (when-let* ((buffer (get-file-buffer target)))
+                  (with-current-buffer buffer (set-buffer-modified-p nil))
+                  (kill-buffer buffer))
+              (delete-directory stage t))
+          ((error quit)
+           (message "%s: %s"
+                    (if published "Note saved, but cleanup failed" "Note cleanup failed")
+                    (error-message-string err))))))))
 
 (defun org-capture-dock-submit-scheduled ()
   "Choose a scheduled date and save the input through Org capture."

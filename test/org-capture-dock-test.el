@@ -185,6 +185,29 @@
     (should (equal (org-file-contents inbox) "* TODO 資料を送る\n"))
     (should (equal (buffer-string) ""))))
 
+(ert-deftest org-capture-dock-after-save-error-keeps-saved-task ()
+  (org-capture-dock-test--with-inbox
+    (let* ((target (find-file-noselect inbox))
+           (expected "* TODO Call back\n")
+           notified
+           (notify (lambda ()
+                     (setq notified t)
+                     (error "Notification failed"))))
+      (with-current-buffer target
+        (add-hook 'after-save-hook notify nil t))
+      (insert "Call back")
+      (org-capture-dock-submit)
+      (should notified)
+      (should (equal (buffer-string) ""))
+      (should (equal (org-file-contents inbox) expected))
+      (should-not (cl-some (lambda (buffer) (eq (buffer-base-buffer buffer) target))
+                           (buffer-list)))
+      (with-current-buffer target
+        (remove-hook 'after-save-hook notify t)
+        (should (equal (buffer-string) expected))
+        (save-buffer))
+      (should (equal (org-file-contents inbox) expected)))))
+
 (ert-deftest org-capture-dock-after-finalize-error-keeps-saved-task ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")
@@ -423,6 +446,31 @@
       (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'file-error)
       (should (equal (buffer-string) "GitLab\n1. Check status"))
       (should (equal (org-file-contents inbox) "")))))
+
+(ert-deftest org-capture-dock-note-cleanup-error-keeps-saved-note ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (insert "Pending task")
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (let ((delete (symbol-function 'delete-directory))
+            cleanup-failed)
+        (cl-letf (((symbol-function 'delete-directory)
+                   (lambda (directory &rest args)
+                     (if (file-in-directory-p directory org-capture-dock-note-directory)
+                         (progn
+                           (setq cleanup-failed t)
+                           (signal 'file-error (list "Cleanup failed" directory)))
+                       (apply delete directory args)))))
+          (org-capture-dock-submit))
+        (should cleanup-failed))
+      (should (equal (buffer-string) "Pending task"))
+      (org-capture-dock-toggle-kind)
+      (should (equal (buffer-string) ""))
+      (should-error (org-capture-dock-submit) :type 'user-error)
+      (let ((files (directory-files org-capture-dock-note-directory t "\\.org\\'")))
+        (should (= (length files) 1))
+        (should (string-suffix-p "\n\nAgenda\n" (org-file-contents (car files))))))))
 
 (ert-deftest org-capture-dock-encrypted-note-round-trip ()
   (skip-unless (and (executable-find "gpg") (executable-find "gpgconf")))
