@@ -554,8 +554,7 @@ If DATE is non-nil, schedule the entry for that date."
                 (save-excursion
                   (goto-char (org-capture-get :position-for-last-stored 'local))
                   (org-schedule nil date)))
-              (setq-local org-capture-current-plist
-                          (plist-put org-capture-current-plist :immediate-finish t))
+              (setf (plist-get org-capture-current-plist :immediate-finish) t)
               (let* (saved
                      (mark-saved (lambda () (setq saved (not org-note-abort))))
                      (after (org-capture-get :after-finalize 'local))
@@ -648,14 +647,13 @@ If DATE is non-nil, schedule the entry for that date."
              (concat "#+title: " title "\n#+date: "
                      (format-time-string (org-time-stamp-format t t) time) "\n\n" body)
              nil (list "n" "Dock note" 'plain (list 'file target) "%i"))
-            (let ((counter 1) published)
-              (while (not published)
-                (let ((name (concat stem (if (= counter 1) "" (format "-%d" counter))
-                                    extension)))
-                  (condition-case nil
-                      (progn (org-capture-dock--publish-note target (expand-file-name name directory))
-                             (setq published t))
-                    (file-already-exists (cl-incf counter)))))))
+            (cl-loop for counter from 1
+                     for suffix = (if (= counter 1) "" (format "-%d" counter))
+                     for name = (concat stem suffix extension)
+                     until (ignore-error file-already-exists
+                             (org-capture-dock--publish-note
+                              target (expand-file-name name directory))
+                             t)))
         (when-let* ((buffer (get-file-buffer target)))
           (with-current-buffer buffer (set-buffer-modified-p nil))
           (kill-buffer buffer))
