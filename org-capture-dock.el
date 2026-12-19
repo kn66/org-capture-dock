@@ -36,6 +36,8 @@
 
 (require 'org-capture)
 (require 'cal-x)
+(require 'cl-lib)
+(require 'map)
 (require 'seq)
 (require 'subr-x)
 
@@ -238,16 +240,15 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
 
 (defun org-capture-dock--hyprland-workarea (monitor)
   "Return the usable rectangle of Hyprland MONITOR in logical pixels."
-  (when-let* ((scale (alist-get 'scale monitor))
-              ((and (numberp scale) (> scale 0))))
-    (pcase-let* ((`(,left ,top ,right ,bottom) (alist-get 'reserved monitor))
-                 (rotated (= (% (alist-get 'transform monitor) 2) 1))
-                 (width (alist-get (if rotated 'height 'width) monitor))
-                 (height (alist-get (if rotated 'width 'height) monitor)))
-      (list (+ (alist-get 'x monitor) left)
-            (+ (alist-get 'y monitor) top)
-            (- (floor width scale) left right)
-            (- (floor height scale) top bottom)))))
+  (pcase-let (((map scale reserved transform width height x y) monitor))
+    (when (and (numberp scale) (> scale 0))
+      (pcase-let ((`(,left ,top ,right ,bottom) reserved))
+        (when (cl-oddp transform)
+          (cl-rotatef width height))
+        (list (+ x left)
+              (+ y top)
+              (- (floor width scale) left right)
+              (- (floor height scale) top bottom))))))
 
 (defun org-capture-dock--resize-hyprland (frame window &optional lines)
   "Start fitting FRAME to WINDOW and optional height LINES via Hyprland."
@@ -269,10 +270,10 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
       ((clients (json-parse-buffer :array-type 'list :object-type 'alist))
        (monitors (json-parse-buffer :array-type 'list :object-type 'alist))
        (client (seq-find
-                (lambda (entry)
-                  (and (eq (alist-get 'floating entry) t)
-                       (equal (alist-get 'pid entry) (emacs-pid))
-                       (equal (alist-get 'title entry) (frame-parameter frame 'title))))
+                (pcase-lambda ((map floating pid title))
+                  (and (eq floating t)
+                       (equal pid (emacs-pid))
+                       (equal title (frame-parameter frame 'title))))
                 clients))
        (address (alist-get 'address client))
        ((string-match-p "\\`0x[[:xdigit:]]+\\'" address))
