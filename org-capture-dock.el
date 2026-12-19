@@ -42,6 +42,7 @@
 (require 'subr-x)
 
 (defvar org-time-was-given)
+(defvar recentf-exclude)
 (declare-function x-window-property "xfns.c")
 (declare-function x-send-client-message "xfns.c")
 
@@ -423,8 +424,10 @@ When LINES is non-nil, request that many lines of height."
   (unless (eq kind org-capture-dock--kind)
     (when org-capture-dock--submitting (user-error "Capture is in progress"))
     (when (org-capture-dock--other-draft-changed-mode-p)
-      (user-error "Run M-x org-capture-dock-mode in %s to resume the draft"
-                  (buffer-name org-capture-dock--other-buffer)))
+      (with-current-buffer org-capture-dock--other-buffer
+        (user-error "Run %s in %s to resume the draft"
+                    (substitute-command-keys "\\[org-capture-dock-mode]")
+                    (buffer-name))))
     (let ((source (current-buffer))
           (window (selected-window)))
       (unless (buffer-live-p org-capture-dock--other-buffer)
@@ -503,7 +506,8 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
               hscroll-step 1
               display-line-numbers nil
               show-trailing-whitespace nil)
-  (auto-save-mode -1)
+  (unless (buffer-file-name (buffer-base-buffer))
+    (auto-save-mode -1))
   (setq org-capture-dock--prompt (make-overlay (point-min) (point-min)))
   (add-hook 'change-major-mode-hook
             (lambda () (delete-overlay org-capture-dock--prompt)) nil t)
@@ -577,7 +581,9 @@ If DATE is non-nil, schedule the entry for that date."
     (unless (and (consp entry) (nth 2 entry))
       (user-error "Choose an Org capture template key, not a group"))
     (when (and date (not (eq (nth 2 entry) 'entry)))
-      (user-error "Scheduling requires an Org entry template.  Use Shift+Enter to capture without a date"))
+      (user-error "Scheduling requires an Org entry template.  Use %s to capture without a date"
+                  (with-current-buffer (or org-capture-dock--buffer (current-buffer))
+                    (substitute-command-keys "\\[org-capture-dock-submit]"))))
     (when (plist-get (nthcdr 5 entry) :no-save)
       (user-error "The dock template must save its target"))
     (setf (nthcdr 5 entry)
@@ -678,6 +684,10 @@ If DATE is non-nil, schedule the entry for that date."
     (make-directory directory t)
     (let* ((stage (make-temp-file (expand-file-name ".capture-" directory) t))
            (target (expand-file-name (concat "note" extension) stage))
+           (recentf-exclude
+            (cons (concat "/" (regexp-quote (file-name-nondirectory stage))
+                          "/note" (regexp-quote extension) "\\'")
+                  (bound-and-true-p recentf-exclude)))
            (auto-save-default nil)
            (make-backup-files nil)
            (org-bookmark-names-plist nil)
@@ -754,13 +764,17 @@ If DATE is non-nil, schedule the entry for that date."
 (defun org-capture-dock--check-draft ()
   "Check that the current draft can be submitted and cleared."
   (org-capture-dock--check-mode)
+  (when (buffer-file-name (buffer-base-buffer))
+    (user-error "Cannot submit a draft from a file-visiting buffer"))
   (barf-if-buffer-read-only)
   (when (buffer-narrowed-p)
-    (user-error "Run M-x widen before saving the draft")))
+    (user-error "Run %s before saving the draft"
+                (substitute-command-keys "\\[widen]"))))
 
 (defun org-capture-dock--clear-saved-draft (tick)
   "Clear the unchanged draft saved at TICK and return non-nil if empty."
-  (when (and (not buffer-read-only) (not (buffer-narrowed-p))
+  (when (and (not (buffer-file-name (buffer-base-buffer)))
+             (not buffer-read-only) (not (buffer-narrowed-p))
              (= tick (buffer-chars-modified-tick)))
     (condition-case err
         (erase-buffer)
@@ -786,8 +800,10 @@ If DATE is non-nil, schedule the entry for that date."
    (t (org-capture-dock--status "Saved" 'success))))
 
 (defun org-capture-dock-submit (&optional schedule)
-  "Save the input through Org capture and clear it if still unchanged.
-With SCHEDULE non-nil, prompt for a scheduled date before capturing."
+  "Save the current draft through Org capture and clear it if unchanged.
+For a TODO, prompt for a scheduled date if SCHEDULE is non-nil.
+For a note, ignore SCHEDULE.  After clearing the note, return to the
+TODO draft if available."
   (interactive nil org-capture-dock-mode)
   (org-capture-dock--check-draft)
   (when org-capture-dock--submitting

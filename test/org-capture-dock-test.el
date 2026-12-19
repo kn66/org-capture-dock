@@ -24,6 +24,7 @@
 (require 'epa-file)
 (require 'org-capture-dock)
 (require 'org-id)
+(require 'recentf)
 (defvar epa-file-select-keys)
 
 (defmacro org-capture-dock-test--with-inbox (&rest body)
@@ -559,6 +560,25 @@
       (should (equal (org-file-contents inbox)
                      "* TODO Reschedule meeting\nSCHEDULED: <2030-03-05 Tue>\n")))))
 
+(ert-deftest org-capture-dock-protects-file-buffers ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-file file :suffix ".txt" :text "Original" :buffer source
+      (switch-to-buffer source)
+      (auto-save-mode 1)
+      (goto-char (point-max))
+      (insert " edit")
+      (let ((auto-save-file buffer-auto-save-file-name))
+        (org-capture-dock-mode)
+        (should-error (org-capture-dock-submit) :type 'user-error)
+        (should (equal buffer-auto-save-file-name auto-save-file))
+        (should (equal (buffer-string) "Original edit"))
+        (should (buffer-modified-p))
+        (should (equal (with-temp-buffer
+                         (insert-file-contents file)
+                         (buffer-string))
+                       "Original"))
+        (should (equal (org-file-contents inbox) ""))))))
+
 (ert-deftest org-capture-dock-rejects-invalid-drafts ()
   (org-capture-dock-test--with-inbox
     (dolist (draft '("" "   " "one\ntwo"))
@@ -570,9 +590,12 @@
 
 (ert-deftest org-capture-dock-rejects-narrowed-task ()
   (org-capture-dock-test--with-inbox
+    (use-local-map (copy-keymap (current-local-map)))
+    (local-set-key (kbd "C-c w") #'widen)
     (insert "Call back")
     (narrow-to-region 1 5)
-    (should-error (org-capture-dock-submit) :type 'user-error)
+    (let ((err (should-error (org-capture-dock-submit) :type 'user-error)))
+      (should (string-search "C-c w" (error-message-string err))))
     (widen)
     (should (equal (buffer-string) "Call back"))
     (should (equal (org-file-contents inbox) ""))))
@@ -635,6 +658,18 @@
             (should (eq (window-buffer window) todo))
             (should (eq (window-dedicated-p window) t)))
         (set-window-dedicated-p window nil)))))
+
+(ert-deftest org-capture-dock-keeps-temporary-note-out-of-recentf ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (let ((recentf-list (list inbox))
+            (recentf-exclude nil)
+            (find-file-hook (cons #'recentf-track-opened-file find-file-hook))
+            (write-file-functions (cons #'recentf-track-opened-file write-file-functions)))
+        (org-capture-dock-toggle-kind)
+        (insert "Meeting")
+        (org-capture-dock-submit)
+        (should (equal recentf-list (list inbox)))))))
 
 (ert-deftest org-capture-dock-note-keeps-both-drafts-and-saves-literally ()
   (org-capture-dock-test--with-inbox
