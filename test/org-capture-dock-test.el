@@ -18,6 +18,7 @@
 ;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 (require 'ert)
+(require 'ert-x)
 (require 'cl-lib)
 (require 'epa-file)
 (require 'org-capture-dock)
@@ -48,11 +49,6 @@
          (with-current-buffer buffer (set-buffer-modified-p nil))
          (kill-buffer buffer))
        (delete-file inbox))))
-
-(defun org-capture-dock-test--contents (file)
-  (with-temp-buffer
-    (insert-file-contents file)
-    (buffer-string)))
 
 (ert-deftest org-capture-dock-auto-fill-only-in-notes ()
   (let ((text-mode-hook '(turn-on-auto-fill))
@@ -121,7 +117,7 @@
         (insert task)
         (call-interactively shift-return)
         (should (equal (buffer-string) ""))))
-    (should (equal (org-capture-dock-test--contents inbox)
+    (should (equal (org-file-contents inbox)
                    "* TODO 見積もりを確認\n* TODO 記号 %? %^{例} %(+ 1 2) を記録\n"))))
 
 (ert-deftest org-capture-dock-return-saves-scheduled-entry ()
@@ -159,7 +155,7 @@
                     'cancelled)))
       (should (eq (window-buffer (selected-window)) dock))
       (should (equal (buffer-string) "Call back"))
-      (should (equal (org-capture-dock-test--contents inbox) "")))))
+      (should (equal (org-file-contents inbox) "")))))
 
 (ert-deftest org-capture-dock-retry-after-capture-mode-hook-failure ()
   (org-capture-dock-test--with-inbox
@@ -170,11 +166,11 @@
       (let ((org-capture-mode-hook (list (lambda () (error "Setup failed")))))
         (should-error (org-capture-dock-submit)))
       (should (equal (buffer-string) "Call back"))
-      (should (equal (org-capture-dock-test--contents inbox) ""))
+      (should (equal (org-file-contents inbox) ""))
       (with-current-buffer target
         (should (equal (buffer-string) "* Existing draft\n")))
       (org-capture-dock-submit)
-      (should (equal (org-capture-dock-test--contents inbox)
+      (should (equal (org-file-contents inbox)
                      "* Existing draft\n* TODO Call back\n")))))
 
 (ert-deftest org-capture-dock-retry-after-target-failure ()
@@ -185,9 +181,9 @@
                        (list 'file+regexp inbox "^Missing$") "* TODO %i"))))
       (should-error (org-capture-dock-submit) :type 'error))
     (should (equal (buffer-string) "資料を送る"))
-    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (should (equal (org-file-contents inbox) ""))
     (org-capture-dock-submit)
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO 資料を送る\n"))
+    (should (equal (org-file-contents inbox) "* TODO 資料を送る\n"))
     (should (equal (buffer-string) ""))))
 
 (ert-deftest org-capture-dock-after-finalize-error-keeps-saved-task ()
@@ -202,7 +198,7 @@
       (should notified))
     (should (equal (buffer-string) ""))
     (should-error (org-capture-dock-submit) :type 'user-error)
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
 
 (ert-deftest org-capture-dock-after-finalize-quit-keeps-saved-task ()
   (org-capture-dock-test--with-inbox
@@ -218,7 +214,7 @@
       (should notified))
     (should (equal (buffer-string) ""))
     (should-error (org-capture-dock-submit) :type 'user-error)
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
 
 (ert-deftest org-capture-dock-before-finalize-quit-keeps-draft ()
   (org-capture-dock-test--with-inbox
@@ -230,9 +226,9 @@
                     (quit 'cancelled))
                   'cancelled)))
     (should (equal (buffer-string) "Call back"))
-    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (should (equal (org-file-contents inbox) ""))
     (org-capture-dock-submit)
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
 
 (ert-deftest org-capture-dock-template-after-finalize-error-keeps-saved-task ()
   (org-capture-dock-test--with-inbox
@@ -247,7 +243,7 @@
       (org-capture-dock-submit)
       (should notified))
     (should (equal (buffer-string) ""))
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO Send invoice\n"))))
+    (should (equal (org-file-contents inbox) "* TODO Send invoice\n"))))
 
 (ert-deftest org-capture-dock-keeps-edits-during-date-selection ()
   (org-capture-dock-test--with-inbox
@@ -260,7 +256,7 @@
                    "2030-03-05")))
         (org-capture-dock-submit-scheduled)))
     (should (equal (buffer-string) "Call tomorrow"))
-    (should (equal (org-capture-dock-test--contents inbox)
+    (should (equal (org-file-contents inbox)
                    "* TODO Call\nSCHEDULED: <2030-03-05 Tue>\n"))))
 
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
@@ -270,9 +266,9 @@
            (list (lambda () (error "Finalization failed")))))
       (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t))
     (should (equal (buffer-string) "Call back"))
-    (should (equal (org-capture-dock-test--contents inbox) ""))
+    (should (equal (org-file-contents inbox) ""))
     (org-capture-dock-submit)
-    (should (equal (org-capture-dock-test--contents inbox) "* TODO Call back\n"))))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
 
 (ert-deftest org-capture-dock-retry-after-save-failure ()
   (org-capture-dock-test--with-inbox
@@ -287,11 +283,11 @@
         (should (equal (should-error (call-interactively submit) :type 'file-error)
                        (list 'file-error "Write refused" inbox)))
         (should (equal (buffer-string) "Reschedule meeting"))
-        (should (equal (org-capture-dock-test--contents inbox) ""))
+        (should (equal (org-file-contents inbox) ""))
         (with-current-buffer target
           (remove-hook 'write-contents-functions failed-write t))
         (call-interactively submit))
-      (should (equal (org-capture-dock-test--contents inbox)
+      (should (equal (org-file-contents inbox)
                      "* TODO Reschedule meeting\nSCHEDULED: <2030-03-05 Tue>\n")))))
 
 (ert-deftest org-capture-dock-rejects-invalid-drafts ()
@@ -301,7 +297,7 @@
       (insert draft)
       (should-error (org-capture-dock-submit) :type 'user-error)
       (should (equal (buffer-string) draft)))
-    (should (equal (org-capture-dock-test--contents inbox) ""))))
+    (should (equal (org-file-contents inbox) ""))))
 
 (ert-deftest org-capture-dock-rejects-narrowed-task ()
   (org-capture-dock-test--with-inbox
@@ -310,22 +306,19 @@
     (should-error (org-capture-dock-submit) :type 'user-error)
     (widen)
     (should (equal (buffer-string) "Call back"))
-    (should (equal (org-capture-dock-test--contents inbox) ""))))
+    (should (equal (org-file-contents inbox) ""))))
 
 (ert-deftest org-capture-dock-rejects-narrowed-note ()
   (org-capture-dock-test--with-inbox
-    (let ((org-capture-dock-note-directory (make-temp-file "org-capture-dock-notes-" t)))
-      (unwind-protect
-          (progn
-            (org-capture-dock-toggle-kind)
-            (insert "Meeting\nAgenda")
-            (narrow-to-region (point-min) (line-end-position 0))
-            (should-error (org-capture-dock-submit) :type 'user-error)
-            (widen)
-            (should (equal (buffer-string) "Meeting\nAgenda"))
-            (should-not (directory-files org-capture-dock-note-directory nil
-                                         directory-files-no-dot-files-regexp)))
-        (delete-directory org-capture-dock-note-directory t)))))
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (org-capture-dock-toggle-kind)
+      (insert "Meeting\nAgenda")
+      (narrow-to-region (point-min) (line-end-position 0))
+      (should-error (org-capture-dock-submit) :type 'user-error)
+      (widen)
+      (should (equal (buffer-string) "Meeting\nAgenda"))
+      (should-not (directory-files org-capture-dock-note-directory nil
+                                   directory-files-no-dot-files-regexp)))))
 
 (ert-deftest org-capture-dock-keeps-draft-for-unsuitable-templates ()
   (org-capture-dock-test--with-inbox
@@ -335,7 +328,7 @@
              (list (append (list "t" "Invalid" 'entry (list 'file inbox)) spec))))
         (should-error (org-capture-dock-submit) :type 'user-error)
         (should (equal (buffer-string) "Check logs"))))
-    (should (equal (org-capture-dock-test--contents inbox) ""))))
+    (should (equal (org-file-contents inbox) ""))))
 
 (ert-deftest org-capture-dock-switch-preserves-point-and-undo-in-each-draft ()
   (org-capture-dock-test--with-inbox
@@ -376,58 +369,52 @@
 
 (ert-deftest org-capture-dock-note-keeps-both-drafts-and-saves-literally ()
   (org-capture-dock-test--with-inbox
-    (let* ((org-directory (make-temp-file "org-capture-dock-notes-" t))
-           (org-capture-dock-note-directory "notes")
-           (notes (expand-file-name "notes" org-directory)))
-      (unwind-protect
-          (progn
-            (insert "Pending task")
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (insert "GitLab デプロイ手順")
-            (call-interactively (key-binding (kbd "RET")))
-            (insert "1. git pull\n2. Keep %? and %^{value} literally")
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (should (equal (buffer-string) "Pending task"))
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (should (equal (buffer-string)
-                           "GitLab デプロイ手順\n1. git pull\n2. Keep %? and %^{value} literally"))
-            (call-interactively (key-binding (kbd "C-c C-c")))
-            (should (equal (buffer-string) "Pending task"))
-            (let* ((files (directory-files notes t "\\.org\\'"))
-                   (contents (org-capture-dock-test--contents (car files))))
-              (should (= (length files) 1))
-              (should (string-match-p "\\`[0-9]\\{8\\}-[0-9]\\{6\\}--GitLab.*デプロイ手順\\.org\\'"
-                                      (file-name-nondirectory (car files))))
-              (should (string-prefix-p "#+title: GitLab デプロイ手順\n" contents))
-              (should (string-match-p "^#\\+date: \\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} "
-                                      contents))
-              (should (string-match-p (regexp-quote "1. git pull\n2. Keep %? and %^{value} literally")
-                                      contents)))
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (should (equal (buffer-string) ""))
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (should (equal (buffer-string) "Pending task"))
-            (call-interactively (key-binding (kbd "S-<return>")))
-            (should (equal (org-capture-dock-test--contents inbox) "* TODO Pending task\n")))
-        (delete-directory org-directory t)))))
+    (ert-with-temp-directory org-directory :suffix ""
+      (let* ((org-capture-dock-note-directory "notes")
+             (notes (expand-file-name "notes" org-directory)))
+        (insert "Pending task")
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (insert "GitLab デプロイ手順")
+        (call-interactively (key-binding (kbd "RET")))
+        (insert "1. git pull\n2. Keep %? and %^{value} literally")
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (should (equal (buffer-string) "Pending task"))
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (should (equal (buffer-string)
+                       "GitLab デプロイ手順\n1. git pull\n2. Keep %? and %^{value} literally"))
+        (call-interactively (key-binding (kbd "C-c C-c")))
+        (should (equal (buffer-string) "Pending task"))
+        (let* ((files (directory-files notes t "\\.org\\'"))
+               (contents (org-file-contents (car files))))
+          (should (= (length files) 1))
+          (should (string-match-p "\\`[0-9]\\{8\\}-[0-9]\\{6\\}--GitLab.*デプロイ手順\\.org\\'"
+                                  (file-name-nondirectory (car files))))
+          (should (string-prefix-p "#+title: GitLab デプロイ手順\n" contents))
+          (should (string-match-p "^#\\+date: \\[[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\} "
+                                  contents))
+          (should (string-match-p (regexp-quote "1. git pull\n2. Keep %? and %^{value} literally")
+                                  contents)))
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (should (equal (buffer-string) ""))
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (should (equal (buffer-string) "Pending task"))
+        (call-interactively (key-binding (kbd "S-<return>")))
+        (should (equal (org-file-contents inbox) "* TODO Pending task\n"))))))
 
 (ert-deftest org-capture-dock-note-uses-org-timestamp-format ()
   (org-capture-dock-test--with-inbox
-    (let ((org-capture-dock-note-directory (make-temp-file "dock-notes-" t))
-          (org-timestamp-formats '("<%Y-%m-%d>" . "<%Y-%m-%d %H:%M:%S>")))
-      (unwind-protect
-          (progn
-            (org-capture-dock-toggle-kind)
-            (insert "Meeting")
-            (org-capture-dock-submit)
-            (let ((file (car (directory-files org-capture-dock-note-directory t
-                                              "Meeting\\.org\\'"))))
-              (should (string-match-p
-                       (rx line-start "#+date: [" (= 4 digit) "-" (= 2 digit) "-"
-                           (= 2 digit) " " (= 2 digit) ":" (= 2 digit) ":" (= 2 digit)
-                           "]" line-end)
-                       (org-capture-dock-test--contents file)))))
-        (delete-directory org-capture-dock-note-directory t)))))
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (let ((org-timestamp-formats '("<%Y-%m-%d>" . "<%Y-%m-%d %H:%M:%S>")))
+        (org-capture-dock-toggle-kind)
+        (insert "Meeting")
+        (org-capture-dock-submit)
+        (let ((file (car (directory-files org-capture-dock-note-directory t
+                                          "Meeting\\.org\\'"))))
+          (should (string-match-p
+                   (rx line-start "#+date: [" (= 4 digit) "-" (= 2 digit) "-"
+                       (= 2 digit) " " (= 2 digit) ":" (= 2 digit) ":" (= 2 digit)
+                       "]" line-end)
+                   (org-file-contents file))))))))
 
 (ert-deftest org-capture-dock-note-save-failure-keeps-draft ()
   (org-capture-dock-test--with-inbox
@@ -436,7 +423,7 @@
       (insert "GitLab\n1. Check status")
       (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'file-error)
       (should (equal (buffer-string) "GitLab\n1. Check status"))
-      (should (equal (org-capture-dock-test--contents inbox) "")))))
+      (should (equal (org-file-contents inbox) "")))))
 
 (ert-deftest org-capture-dock-encrypted-note-round-trip ()
   (skip-unless (and (executable-find "gpg") (executable-find "gpgconf")))
@@ -468,7 +455,7 @@
                 (let ((epa-inhibit t))
                   (insert-file-contents-literally file))
                 (should-not (string-search "Dummy secret token" (buffer-string))))
-              (let ((contents (org-capture-dock-test--contents file)))
+              (let ((contents (org-file-contents file)))
                 (should (string-prefix-p "#+title: Private note\n" contents))
                 (should (string-suffix-p (concat "\n\n" body "\n") contents)))))
         (call-process "gpgconf" nil nil nil "--homedir" home "--kill" "gpg-agent")
@@ -476,28 +463,25 @@
 
 (ert-deftest org-capture-dock-cancelled-encryption-keeps-draft-without-saving ()
   (org-capture-dock-test--with-inbox
-    (let* ((org-capture-dock-note-directory (make-temp-file "org-capture-dock-notes-" t))
-           (epa-file-select-keys 'never)
-           (draft "GitLab login\nDummy secret"))
-      (unwind-protect
-          (progn
-            (call-interactively (key-binding (kbd "C-c C-m")))
-            (call-interactively (key-binding (kbd "C-c C-e")))
-            (insert draft)
-            (org-capture-dock-mode)
-            (org-capture-dock-toggle-kind)
-            (should (eq (current-buffer) todo))
-            (org-capture-dock-toggle-kind)
-            (cl-letf (((symbol-function 'epg-encrypt-string)
-                       (lambda (&rest _) (signal 'quit nil))))
-              (should (eq (condition-case nil
-                              (call-interactively (key-binding (kbd "C-c C-c")))
-                            (quit 'cancelled))
-                          'cancelled)))
-            (should (equal (buffer-string) draft))
-            (should-not (directory-files org-capture-dock-note-directory nil
-                                         directory-files-no-dot-files-regexp)))
-        (delete-directory org-capture-dock-note-directory t)))))
+    (ert-with-temp-directory org-capture-dock-note-directory :suffix ""
+      (let ((epa-file-select-keys 'never)
+            (draft "GitLab login\nDummy secret"))
+        (call-interactively (key-binding (kbd "C-c C-m")))
+        (call-interactively (key-binding (kbd "C-c C-e")))
+        (insert draft)
+        (org-capture-dock-mode)
+        (org-capture-dock-toggle-kind)
+        (should (eq (current-buffer) todo))
+        (org-capture-dock-toggle-kind)
+        (cl-letf (((symbol-function 'epg-encrypt-string)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (should (eq (condition-case nil
+                          (call-interactively (key-binding (kbd "C-c C-c")))
+                        (quit 'cancelled))
+                      'cancelled)))
+        (should (equal (buffer-string) draft))
+        (should-not (directory-files org-capture-dock-note-directory nil
+                                     directory-files-no-dot-files-regexp))))))
 
 (ert-deftest org-capture-dock-resizes-once-after-input-only-when-needed ()
   (org-capture-dock-test--with-inbox
@@ -641,7 +625,7 @@
     (timer-event-handler org-capture-dock--resize-timer)
     (finish-query)
     (should-not fallback)
-    (let ((commands (string-lines (org-capture-dock-test--contents dispatches)))
+    (let ((commands (string-lines (org-file-contents dispatches)))
           (height (+ (- (frame-pixel-height) (frame-text-height))
                      (* 7 (frame-char-height)))))
       (should (= (length commands) 1))
