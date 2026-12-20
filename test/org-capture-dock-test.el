@@ -582,7 +582,7 @@
       (insert "Call back")
       (let ((org-capture-templates
              (list (list "t" "Task" 'entry (list 'file+headline inbox "Tasks")
-                         "* TODO Fixed heading"))))
+                         (list 'function (lambda () "* TODO Fixed heading"))))))
         (should-error (org-capture-dock-submit) :type 'user-error))
       (should (equal (buffer-string) "Call back"))
       (with-current-buffer target
@@ -821,6 +821,33 @@
       (should (equal (buffer-string) "Meeting\nAgenda"))
       (should-not (directory-files org-capture-dock-note-directory nil
                                    directory-files-no-dot-files-regexp)))))
+
+(ert-deftest org-capture-dock-rejects-missing-initial-before-resolving-target ()
+  (org-capture-dock-test--with-inbox
+    (insert "Check logs")
+    (dolist (template '("* TODO %?" "* TODO %I" "* TODO \\%i"))
+      (let* (resolved
+             (target (list 'file (lambda () (setq resolved t) inbox)))
+             (org-capture-templates (list (list "t" "Task" 'entry target template))))
+        (should-error (org-capture-dock-submit) :type 'user-error)
+        (should-not resolved)
+        (should (equal (buffer-string) "Check logs"))))))
+
+(ert-deftest org-capture-dock-accepts-generated-templates ()
+  (ert-with-temp-file source :suffix ".txt"
+    (write-region "* TODO %i" nil source nil 'silent)
+    (dolist (template (list (list 'function (lambda () "* TODO %i"))
+                            (list 'file source)
+                            (format "%%[%s]" source)
+                            "* TODO %:initial"
+                            "* TODO %(org-capture-get :initial)"))
+      (org-capture-dock-test--with-inbox
+        (let ((org-capture-templates
+               (list (list "t" "Task" 'entry (list 'file inbox) template))))
+          (insert "Check logs")
+          (org-capture-dock-submit)
+          (should (equal (buffer-string) ""))
+          (should (equal (org-file-contents inbox) "* TODO Check logs\n")))))))
 
 (ert-deftest org-capture-dock-keeps-draft-for-unsuitable-templates ()
   (org-capture-dock-test--with-inbox

@@ -571,7 +571,15 @@ Undo TOKEN on setup failure."
                 (with-current-buffer (or org-capture-dock--buffer (current-buffer))
                   (substitute-command-keys "\\[org-capture-dock-submit]"))))
   (when (plist-get (nthcdr 5 entry) :no-save)
-    (user-error "The dock template must save its target")))
+    (user-error "The dock template must save its target"))
+  (let ((template (nth 4 entry))
+        (case-fold-search nil))
+    (when (and (stringp template)
+               (not (string-match-p
+                     (rx (or string-start (not "\\"))
+                         (* "\\\\") (or "%i" "%:initial" "%[" "%("))
+                     template)))
+      (user-error "The dock template must insert %%i"))))
 
 (defun org-capture-dock--capture (text date &optional template)
   "Capture TEXT using TEMPLATE or the configured template.
