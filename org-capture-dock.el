@@ -170,41 +170,46 @@ If LINES is non-nil, also request that many lines of height."
                        (alist-get 'geometry monitor)))
          (position (frame-position frame)))
     (when (and workarea (> (nth 2 workarea) 0) position)
-      (let* ((left (car position))
-             (outer-width (frame-outer-width frame))
-             (overhead (- outer-width (window-body-width window t)))
-             (requested (+ overhead (org-capture-dock--wanted-body-width
-                                     window (max 1 (- (nth 2 workarea) overhead)))))
-             (rect (list left (cdr position) outer-width (frame-outer-height frame)))
-             (previous-plan (frame-parameter frame 'org-capture-dock-resize-state))
-             (fixed-edge (when fixed-workarea
-                           (if (memq org-capture-dock-position '(top-right bottom-right))
-                               'right 'left))))
-        (pcase-let* ((`(,target-left ,target-width ,state)
-                      (org-capture-dock--resize-plan
-                       rect workarea requested previous-plan fixed-edge))
-                     (frame-resize-pixelwise t))
-          (set-frame-parameter frame 'org-capture-dock-resize-state state)
-          (let ((parameters nil))
-            (when (or (/= target-left left)
-                      (and previous-plan (/= target-left (car (nth 3 previous-plan)))))
-              (push `(top . (+ ,(cdr position))) parameters)
-              (push `(left . (+ ,target-left)) parameters))
-            (when (or (/= target-width outer-width)
-                      (and previous-plan (/= target-width (nth 5 previous-plan))))
-              (push `(width . (text-pixels . ,(max 1 (+ (frame-text-width frame)
-                                                       (- target-width outer-width)))))
-                    parameters))
-            (when lines
-              (let* ((height (frame-outer-height frame))
-                     (new-height (+ height (- (* lines (frame-char-height frame))
-                                              (frame-text-height frame))))
-                     (top (org-capture-dock--resized-top (cdr position) height
+      (pcase-let* ((`(,left . ,top) position)
+                   (outer-width (frame-outer-width frame))
+                   (overhead (- outer-width (window-body-width window t)))
+                   (requested
+                    (+ overhead (org-capture-dock--wanted-body-width
+                                 window (max 1 (- (nth 2 workarea) overhead)))))
+                   (rect (list left top outer-width (frame-outer-height frame)))
+                   (previous-plan
+                    (frame-parameter frame 'org-capture-dock-resize-state))
+                   (fixed-edge
+                    (when fixed-workarea
+                      (if (memq org-capture-dock-position '(top-right bottom-right))
+                          'right 'left)))
+                   (`(,target-left ,target-width ,state)
+                    (org-capture-dock--resize-plan
+                     rect workarea requested previous-plan fixed-edge))
+                   (`(,_ ,_ ,_ (,previous-left . ,_) ,_ ,previous-width)
+                    previous-plan)
+                   (frame-resize-pixelwise t)
+                   (parameters nil))
+        (set-frame-parameter frame 'org-capture-dock-resize-state state)
+        (when (or (/= target-left left)
+                  (and previous-plan (/= target-left previous-left)))
+          (push `(top . (+ ,top)) parameters)
+          (push `(left . (+ ,target-left)) parameters))
+        (when (or (/= target-width outer-width)
+                  (and previous-plan (/= target-width previous-width)))
+          (push `(width . (text-pixels . ,(max 1 (+ (frame-text-width frame)
+                                                   (- target-width outer-width)))))
+                parameters))
+        (when lines
+          (let* ((height (frame-outer-height frame))
+                 (new-height (+ height (- (* lines (frame-char-height frame))
+                                          (frame-text-height frame))))
+                 (new-top (org-capture-dock--resized-top top height
                                                          new-height workarea)))
-                (setf (alist-get 'height parameters) lines
-                      (alist-get 'top parameters) (list '+ top))))
-            (when parameters
-              (modify-frame-parameters frame parameters))))))))
+            (setf (alist-get 'height parameters) lines
+                  (alist-get 'top parameters) (list '+ new-top))))
+        (when parameters
+          (modify-frame-parameters frame parameters))))))
 
 (defun org-capture-dock--hyprland-batch (hyprctl command window lines receive)
   "Run COMMAND through HYPRCTL and pass its output to RECEIVE.
