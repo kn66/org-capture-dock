@@ -538,14 +538,100 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
     (org-with-wide-buffer
       (delete-region beg end))))
 
-(defun org-capture-dock--start-capture (token remember-target check-resolved)
-  "Run REMEMBER-TARGET before Org widens and CHECK-RESOLVED afterward.
-Undo TOKEN on setup failure."
+(defun org-capture-dock--headline-rollback (start)
+  "Return a function to remove an unchanged heading Org appended at START.
+Return nil if Org used an existing heading."
+  (org-with-point-at start
+    (save-match-data
+      (when (and (looking-at "\n?\\(\\* [^\n]*\n\\)\\'")
+                 (= (match-beginning 1) (org-capture-get :pos)))
+        (let ((text (match-string-no-properties 0)))
+          (lambda ()
+            (goto-char start)
+            (when (equal text (buffer-substring-no-properties (point) (point-max)))
+              (delete-region (point) (point-max)))))))))
+
+(defun org-capture-dock--datetree-rollback (original)
+  "Return a function to restore ORIGINAL if the generated tree is unchanged."
+  (let ((hash (buffer-hash))
+        trimmed)
+    (goto-char (org-capture-get :pos))
+    (org-end-of-subtree t t)
+    ;; Cancelling an entry can consume the blank before the next sibling.
+    (when (and (not (eobp)) (org-previous-line-empty-p))
+      (setq trimmed (concat (buffer-substring-no-properties (point-min) (1- (point)))
+                            (buffer-substring-no-properties (point) (point-max)))))
+    (lambda ()
+      (when (or (equal hash (buffer-hash))
+                (and trimmed
+                     (equal trimmed (buffer-substring-no-properties (point-min) (point-max)))))
+        (replace-region-contents (point-min) (point-max) (lambda () original))))))
+
+(cl-defstruct org-capture-dock--target
+  "State retained across Org capture setup, finalization and cleanup."
+  buffer clean-hash restriction rollback)
+
+(defun org-capture-dock--rollback-target (target)
+  "Undo generated headings in TARGET and clear its modified flag if unchanged."
+  (let ((buffer (org-capture-dock--target-buffer target))
+        (rollback (org-capture-dock--target-rollback target))
+        (clean-hash (org-capture-dock--target-clean-hash target)))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (org-with-wide-buffer
+          (when rollback (funcall rollback))
+          (when (and clean-hash (equal clean-hash (buffer-hash)))
+            (set-buffer-modified-p nil)))))))
+
+(defun org-capture-dock--restore-restriction (target)
+  "Restore TARGET's original narrowing and point after Org exits."
+  (pcase (org-capture-dock--target-restriction target)
+    (`(,start ,end ,position)
+     (when (marker-buffer start)
+       (with-current-buffer (marker-buffer start)
+         (narrow-to-region start end)
+         (goto-char position))))))
+
+(defun org-capture-dock--start-capture (token target)
+  "Start Org capture for TOKEN and record cleanup state in TARGET."
   ;; For ID targets Org widens before recording the target region.
   (let* ((kind (car-safe (nth 3 org-capture-entry)))
          (id-target (eq kind 'id))
          (probe (if id-target 'org-capture-target-buffer
                   'org-capture-put-target-region-and-position))
+         snapshot
+         (remember-target
+          (lambda (&optional buffer)
+            (with-current-buffer (or buffer (current-buffer))
+              (when (equal (org-capture-get :initial) token)
+                (org-capture-dock--check-target (current-buffer))
+                (unless (org-capture-dock--target-buffer target)
+                  (setf (org-capture-dock--target-buffer target) (current-buffer)
+                        (org-capture-dock--target-clean-hash target)
+                        (unless (buffer-modified-p) (buffer-hash)))
+                  (setq snapshot
+                        (org-with-wide-buffer
+                          (pcase kind
+                            ('file+headline (copy-marker (point-max)))
+                            ('file+olp+datetree
+                             (buffer-substring-no-properties (point-min) (point-max)))))))
+                (when (buffer-narrowed-p)
+                  (setf (org-capture-dock--target-restriction target)
+                        (list (copy-marker (point-min)) (copy-marker (point-max) t)
+                              (point-marker))))))
+            buffer))
+         (check-resolved
+          (lambda (&rest _)
+            (when (equal (org-capture-get :initial) token)
+              (if snapshot
+                  (with-current-buffer (org-capture-dock--target-buffer target)
+                    (org-with-wide-buffer
+                      (setf (org-capture-dock--target-rollback target)
+                            (pcase kind
+                              ('file+headline (org-capture-dock--headline-rollback snapshot))
+                              ('file+olp+datetree (org-capture-dock--datetree-rollback snapshot))))))
+                ;; Function targets can select a different buffer or skip the probe.
+                (org-capture-dock--check-target (org-capture-get :buffer))))))
          (rollback
           (lambda ()
             (when (and (buffer-base-buffer)
@@ -581,6 +667,33 @@ Undo TOKEN on setup failure."
                      template)))
       (user-error "The dock template must insert %%i"))))
 
+(defun org-capture-dock--close-capture (capture-buffer saved)
+  "Close CAPTURE-BUFFER if SAVED, otherwise cancel it without saving."
+  (when (buffer-live-p capture-buffer)
+    (with-current-buffer capture-buffer
+      (when (and org-capture-mode (buffer-base-buffer))
+        (if saved
+            (kill-buffer capture-buffer)
+          (let ((org-capture-prepare-finalize-hook nil)
+                ;; Org uses kill-region when cancelling a capture.
+                (kill-ring nil)
+                (kill-ring-yank-pointer nil)
+                (interprogram-cut-function nil))
+            (setq-local org-capture-current-plist
+                        (org-combine-plists org-capture-current-plist
+                                            '(:prepare-finalize nil :no-save t)))
+            (ignore-errors (org-capture-kill))))))))
+
+(defun org-capture-dock--cleanup-capture
+    (capture-buffer capture-base mark-saved target saved)
+  "Clean up capture buffers and roll back TARGET unless SAVED."
+  (when (buffer-live-p capture-base)
+    (with-current-buffer capture-base
+      (remove-hook 'after-save-hook mark-saved t)))
+  (org-capture-dock--close-capture capture-buffer saved)
+  (unless saved (org-capture-dock--rollback-target target))
+  (org-capture-dock--restore-restriction target))
+
 (defun org-capture-dock--capture (text date &optional template)
   "Capture TEXT using TEMPLATE or the configured template.
 If DATE is non-nil, schedule the entry for that date."
@@ -594,74 +707,8 @@ If DATE is non-nil, schedule the entry for that date."
          (display-buffer-overriding-action '(display-buffer-same-window))
          (last-stored org-capture-last-stored-marker)
          (bookmark (plist-get org-bookmark-names-plist :last-capture))
-         capture-buffer target-buffer saved
-         original-buffer clean-hash datetree-original datetree-hash datetree-trimmed
-         target-start target-end target-point headline-start headline-text
-         ;; Track insertions and rollbacks even when Org exits before restoring
-         ;; the target restriction.
-         (remember-target
-          (lambda (&optional buffer)
-            (with-current-buffer (or buffer (current-buffer))
-              (when (equal (org-capture-get :initial) token)
-                (org-capture-dock--check-target (current-buffer))
-                (unless original-buffer
-                  (setq original-buffer (current-buffer))
-                  (unless (buffer-modified-p)
-                    (setq clean-hash (buffer-hash)))
-                  (org-with-wide-buffer
-                    (pcase (car-safe (nth 3 entry))
-                      ('file+headline (setq headline-start (copy-marker (point-max))))
-                      ('file+olp+datetree
-                       (setq datetree-original
-                             (buffer-substring-no-properties (point-min) (point-max)))))))
-                (when (buffer-narrowed-p)
-                  (setq target-start (copy-marker (point-min))
-                        target-end (copy-marker (point-max) t)
-                        target-point (point-marker)))))
-            buffer))
-         (check-resolved
-          (lambda (&rest _)
-            (when (equal (org-capture-get :initial) token)
-              (cond
-               (datetree-original
-                (with-current-buffer original-buffer
-                  (setq datetree-hash (buffer-hash))
-                  (org-with-wide-buffer
-                    (goto-char (org-capture-get :pos))
-                    (org-end-of-subtree t t)
-                    ;; Cancelling an entry can consume the blank before the next sibling.
-                    (when (and (not (eobp)) (org-previous-line-empty-p))
-                      (setq datetree-trimmed
-                            (concat (buffer-substring-no-properties (point-min) (1- (point)))
-                                    (buffer-substring-no-properties (point) (point-max))))))))
-               (headline-start
-                ;; Org appends missing headings before placing the capture markers.
-                (org-with-point-at headline-start
-                  (save-match-data
-                    (when (and (looking-at "\n?\\(\\* [^\n]*\n\\)\\'")
-                               (= (match-beginning 1) (org-capture-get :pos)))
-                      (setq headline-text (match-string-no-properties 0))))))
-               ;; Function targets can select a different buffer or skip the probe.
-               (t (org-capture-dock--check-target (org-capture-get :buffer)))))))
-         (rollback-target
-          (lambda ()
-            (when (and (not saved) (buffer-live-p original-buffer))
-              (with-current-buffer original-buffer
-                (org-with-wide-buffer
-                  (when headline-text
-                    (goto-char headline-start)
-                    (when (equal headline-text (buffer-substring-no-properties (point) (point-max)))
-                      (delete-region (point) (point-max))))
-                  (when (and datetree-hash
-                             (or (equal datetree-hash (buffer-hash))
-                                 (and datetree-trimmed
-                                      (equal datetree-trimmed
-                                             (buffer-substring-no-properties
-                                              (point-min) (point-max))))))
-                    (replace-region-contents (point-min) (point-max)
-                                             (lambda () datetree-original)))
-                  (when (and clean-hash (equal clean-hash (buffer-hash)))
-                    (set-buffer-modified-p nil)))))))
+         capture-buffer capture-base saved
+         (target (make-org-capture-dock--target))
          (mark-saved
           (lambda ()
             ;; Org can save a new target again after killing the capture.
@@ -680,7 +727,7 @@ If DATE is non-nil, schedule the entry for that date."
       (save-window-excursion
         (unwind-protect
             (progn
-              (org-capture-dock--start-capture token remember-target check-resolved)
+              (org-capture-dock--start-capture token target)
               (setq capture-buffer (current-buffer))
               (unless (and org-capture-mode (buffer-base-buffer))
                 (error "Org did not open a capture buffer"))
@@ -692,14 +739,14 @@ If DATE is non-nil, schedule the entry for that date."
                   (goto-char (org-capture-get :position-for-last-stored 'local))
                   (org-schedule nil date)))
               (setf (plist-get org-capture-current-plist :immediate-finish) t)
-              (setq target-buffer (buffer-base-buffer))
-              (with-current-buffer target-buffer
+              (setq capture-base (buffer-base-buffer))
+              (with-current-buffer capture-base
                 (add-hook 'after-save-hook mark-saved -100 t))
               (add-hook 'kill-buffer-hook
                         (lambda ()
                           (unless (or saved org-note-abort)
                             (org-capture-dock--rollback)
-                            (funcall rollback-target)))
+                            (org-capture-dock--rollback-target target)))
                         nil t)
               (condition-case err
                   ;; Org records the jump target before running before-finalize hooks.
@@ -714,28 +761,8 @@ If DATE is non-nil, schedule the entry for that date."
                  (unless saved (signal (car err) (cdr err)))
                  (message "Capture saved, but finalization failed: %s"
                           (error-message-string err)))))
-          (when (buffer-live-p target-buffer)
-            (with-current-buffer target-buffer
-              (remove-hook 'after-save-hook mark-saved t)))
-          (when (buffer-live-p capture-buffer)
-            (with-current-buffer capture-buffer
-              (when (and org-capture-mode (buffer-base-buffer))
-                (if saved
-                    (kill-buffer capture-buffer)
-                  (let ((org-capture-prepare-finalize-hook nil)
-                        ;; Org uses kill-region when cancelling a capture.
-                        (kill-ring nil)
-                        (kill-ring-yank-pointer nil)
-                        (interprogram-cut-function nil))
-                    (setq-local org-capture-current-plist
-                                (org-combine-plists org-capture-current-plist
-                                                    '(:prepare-finalize nil :no-save t)))
-                    (ignore-errors (org-capture-kill)))))))
-          (funcall rollback-target)
-          (when (and target-start (marker-buffer target-start))
-            (with-current-buffer (marker-buffer target-start)
-              (narrow-to-region target-start target-end)
-              (goto-char target-point))))))))
+          (org-capture-dock--cleanup-capture
+           capture-buffer capture-base mark-saved target saved))))))
 
 (defvar epa-inhibit)
 (declare-function epa-file-write-region "epa-file")
