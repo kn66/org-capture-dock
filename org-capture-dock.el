@@ -563,6 +563,17 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
       (advice-remove 'org-capture-set-target-location check-resolved)
       (remove-hook 'kill-buffer-hook rollback))))
 
+(defun org-capture-dock--check-template (entry date)
+  "Signal a user error if template ENTRY cannot capture with DATE."
+  (unless (and (consp entry) (nth 2 entry))
+    (user-error "Choose an Org capture template key, not a group"))
+  (when (and date (not (eq (nth 2 entry) 'entry)))
+    (user-error "Scheduling requires an Org entry template.  Use %s to capture without a date"
+                (with-current-buffer (or org-capture-dock--buffer (current-buffer))
+                  (substitute-command-keys "\\[org-capture-dock-submit]"))))
+  (when (plist-get (nthcdr 5 entry) :no-save)
+    (user-error "The dock template must save its target")))
+
 (defun org-capture-dock--capture (text date &optional template)
   "Capture TEXT using TEMPLATE or the configured template.
 If DATE is non-nil, schedule the entry for that date."
@@ -599,14 +610,7 @@ If DATE is non-nil, schedule the entry for that date."
                                       (with-no-warnings org-capture-bookmark)))
                 (with-demoted-errors "Bookmark set error: %S"
                   (org-with-point-at last-stored (bookmark-set bookmark))))))))
-    (unless (and (consp entry) (nth 2 entry))
-      (user-error "Choose an Org capture template key, not a group"))
-    (when (and date (not (eq (nth 2 entry) 'entry)))
-      (user-error "Scheduling requires an Org entry template.  Use %s to capture without a date"
-                  (with-current-buffer (or org-capture-dock--buffer (current-buffer))
-                    (substitute-command-keys "\\[org-capture-dock-submit]"))))
-    (when (plist-get (nthcdr 5 entry) :no-save)
-      (user-error "The dock template must save its target"))
+    (org-capture-dock--check-template entry date)
     (setf (nthcdr 5 entry)
           (org-combine-plists (nthcdr 5 entry)
                               '(:immediate-finish nil :jump-to-captured nil)))
