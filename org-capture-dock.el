@@ -554,7 +554,7 @@ Undo TOKEN on setup failure."
     (unwind-protect
         (progn
           (advice-add probe (if id-target :filter-return :before) remember-target)
-          (when (memq kind '(function file+function here file+headline))
+          (when (memq kind '(function file+function here file+headline file+olp+datetree))
             (advice-add 'org-capture-set-target-location :after check-resolved))
           (add-hook 'kill-buffer-hook rollback)
           (org-capture))
@@ -587,6 +587,7 @@ If DATE is non-nil, schedule the entry for that date."
          (last-stored org-capture-last-stored-marker)
          (bookmark (plist-get org-bookmark-names-plist :last-capture))
          capture-buffer target-buffer saved
+         original-buffer clean-hash datetree-original datetree-hash datetree-trimmed
          target-start target-end target-point headline-start headline-text
          ;; Track insertions and rollbacks even when Org exits before restoring
          ;; the target restriction.
@@ -595,9 +596,16 @@ If DATE is non-nil, schedule the entry for that date."
             (with-current-buffer (or buffer (current-buffer))
               (when (equal (org-capture-get :initial) token)
                 (org-capture-dock--check-target (current-buffer))
-                (when (eq (car-safe (nth 3 entry)) 'file+headline)
+                (unless original-buffer
+                  (setq original-buffer (current-buffer))
+                  (unless (buffer-modified-p)
+                    (setq clean-hash (buffer-hash)))
                   (org-with-wide-buffer
-                    (setq headline-start (copy-marker (point-max)))))
+                    (pcase (car-safe (nth 3 entry))
+                      ('file+headline (setq headline-start (copy-marker (point-max))))
+                      ('file+olp+datetree
+                       (setq datetree-original
+                             (buffer-substring-no-properties (point-min) (point-max)))))))
                 (when (buffer-narrowed-p)
                   (setq target-start (copy-marker (point-min))
                         target-end (copy-marker (point-max) t)
@@ -606,21 +614,46 @@ If DATE is non-nil, schedule the entry for that date."
          (check-resolved
           (lambda (&rest _)
             (when (equal (org-capture-get :initial) token)
-              (if headline-start
-                  ;; Org appends missing headings before placing the capture markers.
-                  (org-with-point-at headline-start
-                    (save-match-data
-                      (when (and (looking-at "\n?\\(\\* [^\n]*\n\\)\\'")
-                                 (= (match-beginning 1) (org-capture-get :pos)))
-                        (setq headline-text (match-string-no-properties 0)))))
-                ;; Function targets can select a different buffer or skip the probe.
-                (org-capture-dock--check-target (org-capture-get :buffer))))))
-         (rollback-headline
+              (cond
+               (datetree-original
+                (with-current-buffer original-buffer
+                  (setq datetree-hash (buffer-hash))
+                  (org-with-wide-buffer
+                    (goto-char (org-capture-get :pos))
+                    (org-end-of-subtree t t)
+                    ;; Cancelling an entry can consume the blank before the next sibling.
+                    (when (and (not (eobp)) (org-previous-line-empty-p))
+                      (setq datetree-trimmed
+                            (concat (buffer-substring-no-properties (point-min) (1- (point)))
+                                    (buffer-substring-no-properties (point) (point-max))))))))
+               (headline-start
+                ;; Org appends missing headings before placing the capture markers.
+                (org-with-point-at headline-start
+                  (save-match-data
+                    (when (and (looking-at "\n?\\(\\* [^\n]*\n\\)\\'")
+                               (= (match-beginning 1) (org-capture-get :pos)))
+                      (setq headline-text (match-string-no-properties 0))))))
+               ;; Function targets can select a different buffer or skip the probe.
+               (t (org-capture-dock--check-target (org-capture-get :buffer)))))))
+         (rollback-target
           (lambda ()
-            (when (and headline-text (not saved) (marker-buffer headline-start))
-              (org-with-point-at headline-start
-                (when (equal headline-text (buffer-substring-no-properties (point) (point-max)))
-                  (delete-region (point) (point-max)))))))
+            (when (and (not saved) (buffer-live-p original-buffer))
+              (with-current-buffer original-buffer
+                (org-with-wide-buffer
+                  (when headline-text
+                    (goto-char headline-start)
+                    (when (equal headline-text (buffer-substring-no-properties (point) (point-max)))
+                      (delete-region (point) (point-max))))
+                  (when (and datetree-hash
+                             (or (equal datetree-hash (buffer-hash))
+                                 (and datetree-trimmed
+                                      (equal datetree-trimmed
+                                             (buffer-substring-no-properties
+                                              (point-min) (point-max))))))
+                    (replace-region-contents (point-min) (point-max)
+                                             (lambda () datetree-original)))
+                  (when (and clean-hash (equal clean-hash (buffer-hash)))
+                    (set-buffer-modified-p nil)))))))
          (mark-saved
           (lambda ()
             ;; Org can save a new target again after killing the capture.
@@ -658,7 +691,7 @@ If DATE is non-nil, schedule the entry for that date."
                         (lambda ()
                           (unless (or saved org-note-abort)
                             (org-capture-dock--rollback)
-                            (funcall rollback-headline)))
+                            (funcall rollback-target)))
                         nil t)
               (condition-case err
                   ;; Org records the jump target before running before-finalize hooks.
@@ -690,7 +723,7 @@ If DATE is non-nil, schedule the entry for that date."
                                 (org-combine-plists org-capture-current-plist
                                                     '(:prepare-finalize nil :no-save t)))
                     (ignore-errors (org-capture-kill)))))))
-          (funcall rollback-headline)
+          (funcall rollback-target)
           (when (and target-start (marker-buffer target-start))
             (with-current-buffer (marker-buffer target-start)
               (narrow-to-region target-start target-end)
