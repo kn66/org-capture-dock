@@ -298,9 +298,14 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
           1)))
     (pcase-let* ((`(,left ,top) (alist-get 'at client))
                  (`(,width ,height) (alist-get 'size client))
+                 ;; Emacs can still report the old text area after a border
+                 ;; change.  The root window spans the space between borders.
+                 (border-delta (- (* 2 (frame-internal-border-width frame))
+                                  (- (frame-pixel-width frame) (window-pixel-width window))))
                  (target-height (if lines
                                     (round (* size-ratio
-                                              (+ (- (frame-pixel-height frame)
+                                              (+ border-delta
+                                                 (- (frame-pixel-height frame)
                                                     (frame-text-height frame))
                                                  (* lines (frame-char-height frame)))))
                                   height))
@@ -312,7 +317,8 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
                  (wanted (org-capture-dock--wanted-body-width
                           window (max 1 (ceiling (nth 2 workarea) size-ratio))))
                  (requested (round (* size-ratio
-                                      (+ (frame-pixel-width frame) (- wanted body-width)))))
+                                      (+ border-delta (frame-pixel-width frame)
+                                         (- wanted body-width)))))
                  (`(,target-left ,target-width ,state)
                   (org-capture-dock--resize-plan
                    (list left top width height) workarea requested
@@ -339,15 +345,35 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
     (cancel-timer org-capture-dock--resize-timer)
     (setq org-capture-dock--resize-timer nil)))
 
+(defun org-capture-dock--lines ()
+  "Return the current draft's height in lines."
+  (if (eq org-capture-dock--kind 'note) 7 1))
+
+(defun org-capture-dock--border-changed-p (frame)
+  "Return non-nil if FRAME's internal border changed since the last fit."
+  (when-let* ((previous (frame-parameter frame 'org-capture-dock-border-width)))
+    (/= previous (frame-internal-border-width frame))))
+
+(defun org-capture-dock--check-border (window)
+  "Queue a fit if WINDOW's frame border changed without a resize."
+  (let ((frame org-capture-dock--frame))
+    (when (and (eq frame (window-frame window))
+               (not org-capture-dock--resize-timer)
+               (org-capture-dock--border-changed-p frame))
+      (setq org-capture-dock--resize-timer
+            (run-at-time 0 nil #'org-capture-dock--resize-after-input
+                         frame org-capture-dock--buffer)))))
+
 (defun org-capture-dock--resize-after-input (frame buffer)
-  "Resize FRAME if BUFFER is still visible and needs a different width."
+  "Resize FRAME if BUFFER is still visible and needs a new size."
   (setq org-capture-dock--resize-timer nil)
   (when (and (eq frame org-capture-dock--frame) (frame-live-p frame)
              (eq buffer (window-buffer (frame-root-window frame))))
     (with-current-buffer buffer
       (let* ((window (frame-root-window frame))
              (width (window-body-width window t)))
-        (when (or org-capture-dock--resize-process
+        (when (or (org-capture-dock--border-changed-p frame)
+                  org-capture-dock--resize-process
                   (/= width (org-capture-dock--wanted-body-width window width)))
           (org-capture-dock--fit-width frame))))))
 
@@ -365,6 +391,10 @@ If the command or RECEIVE fails, fall back to LINES for WINDOW."
   (let* ((frame (or frame org-capture-dock--frame))
          (window (and (frame-live-p frame) (frame-root-window frame))))
     (when (and window (eq (window-buffer window) (current-buffer)))
+      (when (org-capture-dock--border-changed-p frame)
+        (setq lines (org-capture-dock--lines)))
+      (set-frame-parameter frame 'org-capture-dock-border-width
+                           (frame-internal-border-width frame))
       (when (and (not lines) org-capture-dock--resize-process)
         (setq lines (process-get org-capture-dock--resize-process :lines)))
       (org-capture-dock--cancel-resize)
@@ -449,7 +479,7 @@ When LINES is non-nil, request that many lines of height."
       (set-buffer (window-buffer window))
       (when (eq source org-capture-dock--buffer)
         (setq org-capture-dock--buffer (current-buffer))))
-    (org-capture-dock--status label face nil (if (eq kind 'note) 7 1))))
+    (org-capture-dock--status label face nil (org-capture-dock--lines))))
 
 (defun org-capture-dock--check-mode ()
   "Reject draft commands outside the dock."
@@ -522,6 +552,7 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
                 (org-capture-dock--cancel-resize)
                 (setq org-capture-dock--buffer org-capture-dock--other-buffer)))
             nil t)
+  (add-hook 'pre-redisplay-functions #'org-capture-dock--check-border nil t)
   (add-hook 'window-size-change-functions #'org-capture-dock--place-after-resize nil t)
   (add-hook 'after-change-functions #'org-capture-dock--queue-resize nil t)
   (org-capture-dock--status))
@@ -1053,7 +1084,7 @@ TODO draft if available."
                      (font . ,(frame-parameter origin 'font))
                      (width . ,org-capture-dock-width)
                      (height . ,(with-current-buffer org-capture-dock--buffer
-                                  (if (eq org-capture-dock--kind 'note) 7 1)))
+                                  (org-capture-dock--lines)))
                      (min-height . 1)
                      (internal-border-width . 4)
                      (menu-bar-lines . 0)
@@ -1077,7 +1108,7 @@ TODO draft if available."
               (org-capture-dock--place frame workarea))
             (make-frame-visible frame)
             (with-current-buffer org-capture-dock--buffer
-              (org-capture-dock--fit-width frame))
+              (org-capture-dock--fit-width frame (org-capture-dock--lines)))
             (when (seq-contains-p ewmh '_NET_WM_DESKTOP)
               ;; EWMH uses 0xffffffff for every desktop and 1 for an application request.
               (x-send-client-message frame 0 frame "_NET_WM_DESKTOP" 32
