@@ -587,6 +587,37 @@
     (org-capture-dock-submit)
     (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
 
+(ert-deftest org-capture-dock-retry-after-hook-skips-save ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox)))
+      (with-current-buffer target
+        (insert "* Unsaved edit\n"))
+      (insert "Call back")
+      (dolist (skip-save (list (lambda () (org-capture-put :no-save t))
+                               (lambda () (set-buffer-modified-p nil))))
+        (let ((org-capture-before-finalize-hook (list skip-save)))
+          (should-error (org-capture-dock-submit) :type 'user-error))
+        (should (equal (buffer-string) "Call back"))
+        (should (equal (org-file-contents inbox) ""))
+        (with-current-buffer target
+          (should (buffer-modified-p))
+          (should (equal (buffer-string) "* Unsaved edit\n"))))
+      (org-capture-dock-submit)
+      (should (equal (buffer-string) ""))
+      (should (equal (org-file-contents inbox)
+                     "* Unsaved edit\n* TODO Call back\n")))))
+
+(ert-deftest org-capture-dock-keeps-draft-when-only-cleanup-saves ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-capture-templates
+           (list (append (car org-capture-templates) '(:kill-buffer t))))
+          (org-capture-before-finalize-hook
+           (list (lambda () (org-capture-put :no-save t)))))
+      (should-error (org-capture-dock-submit) :type 'user-error))
+    (should (equal (buffer-string) "Call back"))
+    (should (equal (org-file-contents inbox) ""))))
+
 (ert-deftest org-capture-dock-retry-after-save-failure ()
   (org-capture-dock-test--with-inbox
     (let ((target (find-file-noselect inbox))

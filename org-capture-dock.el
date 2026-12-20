@@ -531,6 +531,13 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
       (user-error "Finish or cancel the active Org capture in %s first"
                   (buffer-name base)))))
 
+(defun org-capture-dock--rollback ()
+  "Remove the current capture before Org detaches its markers."
+  (when-let* ((beg (org-capture-get :begin-marker 'local))
+              (end (org-capture-get :end-marker 'local)))
+    (org-with-wide-buffer
+      (delete-region beg end))))
+
 (defun org-capture-dock--start-capture (token remember-target)
   "Run REMEMBER-TARGET before Org widens and undo TOKEN on setup failure."
   ;; For ID targets Org widens before recording the target region.
@@ -543,15 +550,11 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
           (lambda (&rest _)
             (when (equal (org-capture-get :initial) token)
               (org-capture-dock--check-target (org-capture-get :buffer)))))
-         ;; Org kills the indirect buffer on setup errors, detaching its markers.
          (rollback
           (lambda ()
             (when (and (buffer-base-buffer)
                        (equal (org-capture-get :initial 'local) token))
-              (when-let* ((beg (org-capture-get :begin-marker 'local))
-                          (end (org-capture-get :end-marker 'local)))
-                (org-with-wide-buffer
-                  (delete-region beg end)))))))
+              (org-capture-dock--rollback)))))
     (unwind-protect
         (progn
           (advice-add probe (if id-target :filter-return :before) remember-target)
@@ -603,7 +606,8 @@ If DATE is non-nil, schedule the entry for that date."
             buffer))
          (mark-saved
           (lambda ()
-            (unless (or saved org-note-abort)
+            ;; Org can save a new target again after killing the capture.
+            (when (and (buffer-live-p capture-buffer) (not saved) (not org-note-abort))
               (setq saved t)
               (move-marker last-stored org-capture-last-stored-marker)
               (when (and bookmark (or (not (boundp 'org-capture-bookmark))
@@ -633,13 +637,20 @@ If DATE is non-nil, schedule the entry for that date."
               (setq target-buffer (buffer-base-buffer))
               (with-current-buffer target-buffer
                 (add-hook 'after-save-hook mark-saved -100 t))
+              (add-hook 'kill-buffer-hook
+                        (lambda ()
+                          (unless (or saved org-note-abort)
+                            (org-capture-dock--rollback)))
+                        nil t)
               (condition-case err
                   ;; Org records the jump target before running before-finalize hooks.
                   (let ((org-capture-last-stored-marker (make-marker))
                         (org-bookmark-names-plist
                          (plist-put (copy-sequence org-bookmark-names-plist) :last-capture nil)))
                     (unless (org-capture-finalize)
-                      (user-error "Org aborted the capture")))
+                      (user-error "Org aborted the capture"))
+                    (unless saved
+                      (user-error "Org did not save the capture")))
                 ((error quit)
                  (unless saved (signal (car err) (cdr err)))
                  (message "Capture saved, but finalization failed: %s"
