@@ -643,6 +643,71 @@
       (should (equal (buffer-string) "Call back"))
       (should (equal (org-file-contents inbox) "")))))
 
+(ert-deftest org-capture-dock-failed-capture-removes-generated-datetree ()
+  (dolist (original '("" "* 2000\n* 2999\n"))
+    (org-capture-dock-test--with-inbox
+      (let* ((target (find-file-noselect inbox))
+             (org-capture-templates
+              (list (list "t" "Task" 'entry (list 'file+olp+datetree inbox)
+                          "* TODO %i")))
+             (fail (lambda () (error "Finalization failed"))))
+        (with-current-buffer target (insert original))
+        (insert "Call back")
+        (let ((org-capture-before-finalize-hook (list fail)))
+          (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t))
+        (should (equal (buffer-string) "Call back"))
+        (should (equal (org-file-contents inbox) ""))
+        (with-current-buffer target
+          (should (equal (buffer-string) original))
+          (should (eq (buffer-modified-p) (not (string-empty-p original)))))
+        (org-capture-dock-submit)
+        (should (string-search "TODO Call back" (org-file-contents inbox)))))))
+
+(ert-deftest org-capture-dock-cancelled-template-removes-generated-datetree ()
+  (org-capture-dock-test--with-inbox
+    (let* ((target (find-file-noselect inbox))
+           (org-capture-templates
+            (list (list "t" "Task" 'entry (list 'file+olp+datetree inbox)
+                        "* TODO %i %^{Project}"))))
+      (insert "Call back")
+      (cl-letf (((symbol-function 'org-completing-read) (lambda (&rest _) (signal 'quit nil))))
+        (should-error (org-capture-dock-submit)))
+      (should (equal (buffer-string) "Call back"))
+      (with-current-buffer target
+        (should (equal (buffer-string) ""))
+        (should-not (buffer-modified-p))))))
+
+(ert-deftest org-capture-dock-failed-capture-keeps-datetree-edits ()
+  (org-capture-dock-test--with-inbox
+    (let* ((target (find-file-noselect inbox))
+           (org-capture-templates
+            (list (list "t" "Task" 'entry (list 'file+olp+datetree inbox)
+                        "* TODO %i")))
+           (org-capture-before-finalize-hook
+            (list (lambda ()
+                    (with-current-buffer target
+                      (goto-char (point-min))
+                      (re-search-forward "^\\* .*$")
+                      (insert " edited"))
+                    (error "Finalization failed")))))
+      (insert "Call back")
+      (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t)
+      (with-current-buffer target
+        (should (buffer-modified-p))
+        (should (string-search " edited" (buffer-string)))
+        (should-not (string-search "Call back" (buffer-string)))))))
+
+(ert-deftest org-capture-dock-failed-capture-restores-clean-target ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox))
+          (org-capture-before-finalize-hook
+           (list (lambda () (error "Finalization failed")))))
+      (insert "Call back")
+      (should-error (org-capture-dock-submit) :type 'error :exclude-subtypes t)
+      (with-current-buffer target
+        (should (equal (buffer-string) ""))
+        (should-not (buffer-modified-p))))))
+
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")
