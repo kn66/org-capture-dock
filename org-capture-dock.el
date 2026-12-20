@@ -538,18 +538,14 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
     (org-with-wide-buffer
       (delete-region beg end))))
 
-(defun org-capture-dock--start-capture (token remember-target)
-  "Run REMEMBER-TARGET before Org widens and undo TOKEN on setup failure."
+(defun org-capture-dock--start-capture (token remember-target check-resolved)
+  "Run REMEMBER-TARGET before Org widens and CHECK-RESOLVED afterward.
+Undo TOKEN on setup failure."
   ;; For ID targets Org widens before recording the target region.
   (let* ((kind (car-safe (nth 3 org-capture-entry)))
          (id-target (eq kind 'id))
          (probe (if id-target 'org-capture-target-buffer
                   'org-capture-put-target-region-and-position))
-         ;; Function targets can select a different buffer or skip PROBE.
-         (check-resolved
-          (lambda (&rest _)
-            (when (equal (org-capture-get :initial) token)
-              (org-capture-dock--check-target (org-capture-get :buffer)))))
          (rollback
           (lambda ()
             (when (and (buffer-base-buffer)
@@ -558,7 +554,7 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
     (unwind-protect
         (progn
           (advice-add probe (if id-target :filter-return :before) remember-target)
-          (when (memq kind '(function file+function here))
+          (when (memq kind '(function file+function here file+headline))
             (advice-add 'org-capture-set-target-location :after check-resolved))
           (add-hook 'kill-buffer-hook rollback)
           (org-capture))
@@ -591,7 +587,7 @@ If DATE is non-nil, schedule the entry for that date."
          (last-stored org-capture-last-stored-marker)
          (bookmark (plist-get org-bookmark-names-plist :last-capture))
          capture-buffer target-buffer saved
-         target-start target-end target-point
+         target-start target-end target-point headline-start headline-text
          ;; Track insertions and rollbacks even when Org exits before restoring
          ;; the target restriction.
          (remember-target
@@ -599,11 +595,32 @@ If DATE is non-nil, schedule the entry for that date."
             (with-current-buffer (or buffer (current-buffer))
               (when (equal (org-capture-get :initial) token)
                 (org-capture-dock--check-target (current-buffer))
+                (when (eq (car-safe (nth 3 entry)) 'file+headline)
+                  (org-with-wide-buffer
+                    (setq headline-start (copy-marker (point-max)))))
                 (when (buffer-narrowed-p)
                   (setq target-start (copy-marker (point-min))
                         target-end (copy-marker (point-max) t)
                         target-point (point-marker)))))
             buffer))
+         (check-resolved
+          (lambda (&rest _)
+            (when (equal (org-capture-get :initial) token)
+              (if headline-start
+                  ;; Org appends missing headings before placing the capture markers.
+                  (org-with-point-at headline-start
+                    (save-match-data
+                      (when (and (looking-at "\n?\\(\\* [^\n]*\n\\)\\'")
+                                 (= (match-beginning 1) (org-capture-get :pos)))
+                        (setq headline-text (match-string-no-properties 0)))))
+                ;; Function targets can select a different buffer or skip the probe.
+                (org-capture-dock--check-target (org-capture-get :buffer))))))
+         (rollback-headline
+          (lambda ()
+            (when (and headline-text (not saved) (marker-buffer headline-start))
+              (org-with-point-at headline-start
+                (when (equal headline-text (buffer-substring-no-properties (point) (point-max)))
+                  (delete-region (point) (point-max)))))))
          (mark-saved
           (lambda ()
             ;; Org can save a new target again after killing the capture.
@@ -622,7 +639,7 @@ If DATE is non-nil, schedule the entry for that date."
       (save-window-excursion
         (unwind-protect
             (progn
-              (org-capture-dock--start-capture token remember-target)
+              (org-capture-dock--start-capture token remember-target check-resolved)
               (setq capture-buffer (current-buffer))
               (unless (and org-capture-mode (buffer-base-buffer))
                 (error "Org did not open a capture buffer"))
@@ -640,7 +657,8 @@ If DATE is non-nil, schedule the entry for that date."
               (add-hook 'kill-buffer-hook
                         (lambda ()
                           (unless (or saved org-note-abort)
-                            (org-capture-dock--rollback)))
+                            (org-capture-dock--rollback)
+                            (funcall rollback-headline)))
                         nil t)
               (condition-case err
                   ;; Org records the jump target before running before-finalize hooks.
@@ -672,6 +690,7 @@ If DATE is non-nil, schedule the entry for that date."
                                 (org-combine-plists org-capture-current-plist
                                                     '(:prepare-finalize nil :no-save t)))
                     (ignore-errors (org-capture-kill)))))))
+          (funcall rollback-headline)
           (when (and target-start (marker-buffer target-start))
             (with-current-buffer (marker-buffer target-start)
               (narrow-to-region target-start target-end)

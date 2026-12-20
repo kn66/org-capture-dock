@@ -576,6 +576,73 @@
               (with-current-buffer buffer (set-buffer-modified-p nil))
               (kill-buffer buffer))))))))
 
+(ert-deftest org-capture-dock-removes-generated-headline-for-invalid-template ()
+  (org-capture-dock-test--with-inbox
+    (let ((target (find-file-noselect inbox)))
+      (insert "Call back")
+      (let ((org-capture-templates
+             (list (list "t" "Task" 'entry (list 'file+headline inbox "Tasks")
+                         "* TODO Fixed heading"))))
+        (should-error (org-capture-dock-submit) :type 'user-error))
+      (should (equal (buffer-string) "Call back"))
+      (with-current-buffer target
+        (should (equal (buffer-string) "")))
+      (org-capture-dock-submit)
+      (should (equal (org-file-contents inbox) "* TODO Call back\n")))))
+
+(ert-deftest org-capture-dock-rolls-back-only-generated-headline-on-write-error ()
+  (dolist (original '("* Unsaved edit" "* Unsaved edit\n* Tasks\n"))
+    (org-capture-dock-test--with-inbox
+      (let* ((target (find-file-noselect inbox))
+             (org-capture-templates
+              (list (list "t" "Task" 'entry (list 'file+headline inbox "Tasks")
+                          "* TODO %i")))
+             (fail (lambda () (signal 'file-error (list "Write refused" inbox)))))
+        (with-current-buffer target
+          (insert original)
+          (add-hook 'write-contents-functions fail nil t))
+        (insert "Call back")
+        (should-error (org-capture-dock-submit) :type 'file-error)
+        (should (equal (buffer-string) "Call back"))
+        (should (equal (org-file-contents inbox) ""))
+        (with-current-buffer target
+          (remove-hook 'write-contents-functions fail t)
+          (should (buffer-modified-p))
+          (should (equal (buffer-string) original)))
+        (org-capture-dock-submit)
+        (should (equal (org-file-contents inbox)
+                       "* Unsaved edit\n* Tasks\n** TODO Call back\n"))))))
+
+(ert-deftest org-capture-dock-keeps-edits-to-generated-headline ()
+  (org-capture-dock-test--with-inbox
+    (let* ((target (find-file-noselect inbox))
+           (org-capture-templates
+            (list (list "t" "Task" 'entry (list 'file+headline inbox "Tasks")
+                        "* TODO %i")))
+           (org-capture-before-finalize-hook
+            (list (lambda ()
+                    (with-current-buffer target
+                      (goto-char (point-min))
+                      (end-of-line)
+                      (insert " for today"))
+                    (error "Finalization failed")))))
+      (insert "Call back")
+      (should-error (org-capture-dock-submit))
+      (with-current-buffer target
+        (should (equal (buffer-string) "* Tasks for today\n"))))))
+
+(ert-deftest org-capture-dock-removes-generated-headline-before-cleanup-save ()
+  (org-capture-dock-test--with-inbox
+    (let ((org-capture-templates
+           (list (list "t" "Task" 'entry (list 'file+headline inbox "Tasks")
+                       "* TODO %i" :kill-buffer t)))
+          (org-capture-before-finalize-hook
+           (list (lambda () (org-capture-put :no-save t)))))
+      (insert "Call back")
+      (should-error (org-capture-dock-submit) :type 'user-error)
+      (should (equal (buffer-string) "Call back"))
+      (should (equal (org-file-contents inbox) "")))))
+
 (ert-deftest org-capture-dock-retry-after-finalize-failure ()
   (org-capture-dock-test--with-inbox
     (insert "Call back")
