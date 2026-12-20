@@ -297,6 +297,53 @@
         (should (equal (buffer-string) "* First\n"))
         (should (looking-at-p "First"))))))
 
+(ert-deftest org-capture-dock-retry-after-active-capture ()
+  (org-capture-dock-test--with-inbox
+    (insert "Call back")
+    (let ((org-capture-initial "Unfinished"))
+      (org-capture nil "t"))
+    (let ((capture (current-buffer)))
+      (unwind-protect
+          (progn
+            (switch-to-buffer todo)
+            (should-error (org-capture-dock-submit) :type 'user-error)
+            (let* ((target (list 'function (lambda ()
+                                             (set-buffer (find-file-noselect inbox))
+                                             (goto-char (point-max)))))
+                   (org-capture-templates
+                    (list (list "t" "Dynamic" 'entry target "* TODO %i"))))
+              (should-error (org-capture-dock-submit) :type 'user-error))
+            (should (equal (buffer-string) "Call back"))
+            (should (equal (org-file-contents inbox) ""))
+            (with-current-buffer capture
+              (should (equal (buffer-string) "* TODO Unfinished\n"))))
+        (switch-to-buffer capture)
+        (org-capture-kill)))
+    (switch-to-buffer todo)
+    (org-capture-dock-submit)
+    (should (equal (buffer-string) ""))
+    (should (equal (org-file-contents inbox) "* TODO Call back\n"))))
+
+(ert-deftest org-capture-dock-allows-active-capture-in-another-file ()
+  (org-capture-dock-test--with-inbox
+    (ert-with-temp-file other :suffix ".org" :buffer target
+      (with-current-buffer target (org-mode))
+      (switch-to-buffer todo)
+      (insert "Call back")
+      (let ((org-capture-templates
+             (list (list "o" "Other" 'entry (list 'file other) "* TODO Unfinished"))))
+        (org-capture nil "o"))
+      (let ((capture (current-buffer)))
+        (unwind-protect
+            (progn
+              (switch-to-buffer todo)
+              (org-capture-dock-submit)
+              (should (equal (buffer-string) "")))
+          (switch-to-buffer capture)
+          (org-capture-kill)))
+      (should (equal (org-file-contents inbox) "* TODO Call back\n"))
+      (should (equal (org-file-contents other) "")))))
+
 (ert-deftest org-capture-dock-retry-after-target-failure ()
   (org-capture-dock-test--with-inbox
     (insert "資料を送る")

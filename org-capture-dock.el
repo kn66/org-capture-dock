@@ -521,12 +521,28 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
   (add-hook 'after-change-functions #'org-capture-dock--queue-resize nil t)
   (org-capture-dock--status))
 
+(defun org-capture-dock--check-target (target)
+  "Prevent saving another unfinished Org capture along with TARGET."
+  (let ((base (or (buffer-base-buffer target) target)))
+    (when (seq-some (lambda (buffer)
+                      (and (eq (buffer-base-buffer buffer) base)
+                           (buffer-local-value 'org-capture-mode buffer)))
+                    (buffer-list))
+      (user-error "Finish or cancel the active Org capture in %s first"
+                  (buffer-name base)))))
+
 (defun org-capture-dock--start-capture (token remember-target)
   "Run REMEMBER-TARGET before Org widens and undo TOKEN on setup failure."
   ;; For ID targets Org widens before recording the target region.
-  (let* ((id-target (eq (car-safe (nth 3 org-capture-entry)) 'id))
+  (let* ((kind (car-safe (nth 3 org-capture-entry)))
+         (id-target (eq kind 'id))
          (probe (if id-target 'org-capture-target-buffer
                   'org-capture-put-target-region-and-position))
+         ;; Function targets can select a different buffer or skip PROBE.
+         (check-resolved
+          (lambda (&rest _)
+            (when (equal (org-capture-get :initial) token)
+              (org-capture-dock--check-target (org-capture-get :buffer)))))
          ;; Org kills the indirect buffer on setup errors, detaching its markers.
          (rollback
           (lambda ()
@@ -539,9 +555,12 @@ Use \\[org-capture-dock-stop] to close the dock and keep both drafts.
     (unwind-protect
         (progn
           (advice-add probe (if id-target :filter-return :before) remember-target)
+          (when (memq kind '(function file+function here))
+            (advice-add 'org-capture-set-target-location :after check-resolved))
           (add-hook 'kill-buffer-hook rollback)
           (org-capture))
       (advice-remove probe remember-target)
+      (advice-remove 'org-capture-set-target-location check-resolved)
       (remove-hook 'kill-buffer-hook rollback))))
 
 (defun org-capture-dock--capture (text date &optional template)
@@ -564,10 +583,12 @@ If DATE is non-nil, schedule the entry for that date."
          (remember-target
           (lambda (&optional buffer)
             (with-current-buffer (or buffer (current-buffer))
-              (when (and (buffer-narrowed-p) (equal (org-capture-get :initial) token))
-                (setq target-start (copy-marker (point-min))
-                      target-end (copy-marker (point-max) t)
-                      target-point (point-marker))))
+              (when (equal (org-capture-get :initial) token)
+                (org-capture-dock--check-target (current-buffer))
+                (when (buffer-narrowed-p)
+                  (setq target-start (copy-marker (point-min))
+                        target-end (copy-marker (point-max) t)
+                        target-point (point-marker)))))
             buffer))
          (mark-saved
           (lambda ()
