@@ -1174,7 +1174,7 @@
             (key 'org-capture-dock-resize-backend)
             (state 'org-capture-dock-resize-state)
             (original (mapcar (lambda (k) (cons k (frame-parameter nil k)))
-                              (list key state 'title)))
+                              (list key state 'title 'org-capture-dock-border-width)))
             fallback)
        (unwind-protect
            (progn
@@ -1211,6 +1211,19 @@
          (org-capture-dock--cancel-resize)
          (modify-frame-parameters nil original)
          (delete-directory dir t)))))
+
+(ert-deftest org-capture-dock-hyprland-fits-note-inside-new-borders ()
+  (org-capture-dock-test--with-hyprctl
+    (cl-letf (((symbol-function 'frame-internal-border-width) (lambda (&optional _) 18)))
+      (org-capture-dock-toggle-kind)
+      (finish-query)
+      (should-not fallback)
+      (should (string-match-p
+               (format "resize.*x=%d,y=%d,"
+                       (+ 36 (* org-capture-dock-width (frame-char-width)))
+                       (+ 36 (- (frame-pixel-height) (frame-text-height))
+                          (* 7 (frame-char-height))))
+               (org-file-contents dispatches))))))
 
 (ert-deftest org-capture-dock-hyprland-async-keeps-latest-draft ()
   (org-capture-dock-test--with-hyprctl
